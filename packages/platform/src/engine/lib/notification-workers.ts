@@ -25,6 +25,7 @@ import { createHmac } from "node:crypto";
 import { repos, type NotificationChannel, type NotificationDelivery } from "@repo/db";
 import { sendMail } from "@repo/platform/engine/lib/mail";
 import { decrypt } from "@repo/platform/engine/lib/encryption";
+import { isCpuSaturated, isLoopSaturated } from "./event-loop-pressure";
 import { findCategory, headlineForEventType } from "@repo/platform/engine/lib/notification-categories";
 import { env } from "@repo/platform/engine/config/env";
 import { safeFetch } from "@repo/platform/engine/lib/safe-fetch";
@@ -713,6 +714,9 @@ export function processQueuedNotifications(): Promise<void> {
 export function startNotificationRunner(intervalMs = 5000): void {
   if (runnerInterval) return;
   runnerInterval = setInterval(() => {
+    // Advisory backpressure: queued sends are durable — deferring a tick under
+    // CPU/loop pressure delays delivery, it never loses it.
+    if (isCpuSaturated() || isLoopSaturated()) return;
     void processQueuedNotifications().catch((err) =>
       errorDiagnostics.error("platform/engine/lib/notification-workers", "[notification] runner tick failed:", err),
     );

@@ -26,6 +26,7 @@ import { safeErrorMessage } from "@repo/core";
 import { repos } from "@repo/db";
 import { scheduleSystemJob, type JobSummary } from "../../lib/system-jobs";
 import { trackBackgroundWork } from "../../lib/background-work";
+import { isCpuSaturated, isLoopSaturated } from "../../lib/event-loop-pressure";
 import { scanServerDiscovery, type DiscoveryScanSummary } from "./discovery-scanner";
 import {
   reconcileServerDiscovery,
@@ -357,6 +358,17 @@ export async function startDiscoverySweep(): Promise<void> {
     jobId: DISCOVERY_SWEEP_JOB,
     cronExpression: "* * * * *", // every minute = the plan's 60-second sweep
     run: async (): Promise<JobSummary> => {
+      // Advisory backpressure: the sweep is per-server runtime reads (docker
+      // lists, vhost file reads, cert probes) and its work is durable —
+      // deferring a tick under CPU/loop pressure only delays convergence,
+      // while the interactive path keeps its headroom.
+      if (isCpuSaturated() || isLoopSaturated()) {
+        errorDiagnostics.warn(
+          "modules/discovery/discovery-sweep",
+          "Process under CPU/loop pressure; skipping this discovery sweep",
+        );
+        return { servers: 0, failed: 0, repaired: 0, retained: 0, requeued: 0 };
+      }
       const summary = await sweepDiscovery(); // cron poll: interval-gated
       // The durable TLS queue drains on every tick too (restart recovery for
       // waiting/abandoned work; the in-drain pacing keeps starts ≤1/sec).

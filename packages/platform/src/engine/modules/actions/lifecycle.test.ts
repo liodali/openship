@@ -35,6 +35,14 @@ vi.mock("./storage", () => ({ actionStorageProtocol: () => ({ sweep: async () =>
 vi.mock("./runner.service", () => ({
   probeActionRunnerSweep: async () => ({ probed: 0, failed: 0 }),
 }));
+// The pressure gauges keep process-lifetime unref'd timers; stub them so the
+// quiescence assertions below count only the controller's own timers.
+vi.mock("../../lib/event-loop-pressure", () => ({
+  isLoopSaturated: () => false,
+  isCpuSaturated: () => false,
+  eventLoopLagMaxMs: () => 0,
+  processCpuLoad: () => 0,
+}));
 
 beforeEach(async () => {
   vi.resetModules();
