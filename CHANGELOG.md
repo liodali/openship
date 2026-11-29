@@ -4,6 +4,41 @@ All notable changes to OpenShip. Versions follow [semver](https://semver.org);
 the in-app updater surfaces critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
+## 1.0.1-fork.7
+
+Fork release on top of 1.0.1-fork.6: every heavy background poller now backs
+off under process-CPU pressure — the fix for the fork.5 regression where the
+loop-lag gate never fired and the box returned to a metronome-stable ~55%
+CPU burn with heap swings.
+
+### Performance / stability
+
+- **CPU-pressure gauge** (`engine/lib/event-loop-pressure`): 1s
+  `process.cpuUsage()` deltas over a ~5s window; `isCpuSaturated()` fires
+  when most of the window exceeds 40% of one core. Measured on the busy
+  deployment: the loop stalls are moderate and frequent (p50 8ms, p90 102ms,
+  only ~4% ≥250ms), so the lag gauge's 250ms threshold never trips while CPU
+  stays pinned — process CPU is the signal that catches steady churn.
+- **Both signals (lag + CPU) gate every heavy recurring entry point**,
+  skipping the pass under pressure: the actions controller tick (now gates
+  pass *start*, not just the next wait), the ingress controller sweep, the
+  discovery sweep cron run (per-server docker lists, vhost reads, cert
+  probes), the health-watch sweep, and the notification runner tick.
+- Every skipped path is durable by design (leases, queues, incident
+  hysteresis) — deferral delays, never loses. The behavior self-balances:
+  background work runs while the box is idle, yields while the dashboard
+  consumes CPU, resumes when load drops.
+- The actions quiescence test stubs the gauge module: the gauges own
+  process-lifetime unref'd timers that are not controller timers.
+
+### Upgrade notes
+
+- **API image** (dashboard/edge/CLI unchanged content-wise). No migration.
+- After updating, verify with `docker stats openship_api_1`: under a quiet
+  dashboard the CPU should sit well below the previous ~55% pin, rising only
+  in short bursts when background passes run; memory should plateau instead
+  of swinging gigabytes.
+
 ## 1.0.1-fork.6
 
 Fork release on top of 1.0.1-fork.5: the compose template stops chaining the
