@@ -2,11 +2,16 @@ import { diagnostics } from "@repo/core/diagnostics";
 import { repos } from "@repo/db";
 import { nativeJobsEnabled } from "../../native/execution-policy";
 import { trackBackgroundWork } from "../../lib/background-work";
+import { isCpuSaturated, isLoopSaturated } from "../../lib/event-loop-pressure";
 import { reconcileConnection, reconcileHostname } from "./service";
 let stopped = true;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let current: Promise<void> | undefined;
 export async function sweepIngress(): Promise<void> {
+  // Advisory backpressure: pending ingress work is durable (recovered on the
+  // next pass), so deferring under CPU/loop pressure only delays it — never
+  // loses it. Interactive traffic keeps the headroom.
+  if (isCpuSaturated() || isLoopSaturated()) return;
   for (const connection of await repos.ingress.pendingConnections()) {
     if (stopped) return;
     await reconcileConnection(connection);

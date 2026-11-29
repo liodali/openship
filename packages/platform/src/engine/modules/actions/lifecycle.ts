@@ -3,7 +3,7 @@ import { AppError } from "@repo/core";
 import { repos } from "@repo/db";
 import { nativeJobsEnabled } from "../../native/execution-policy";
 import { trackBackgroundWork } from "../../lib/background-work";
-import { isLoopSaturated } from "../../lib/event-loop-pressure";
+import { isLoopSaturated, isCpuSaturated } from "../../lib/event-loop-pressure";
 import { actionController } from "./execution";
 
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -62,6 +62,17 @@ export function startActionController(): void {
     const tickStartedAt = Date.now();
     current = trackBackgroundWork(
       (async () => {
+        // Skip the whole pass while the process is CPU-saturated: the next
+        // wait already backs off (see the finally below), so deferring here
+        // converts a pinned loop into idle headroom within one tick. The
+        // durable leases / cron schedules mean nothing is lost by waiting.
+        if (isCpuSaturated() || isLoopSaturated()) {
+          diagnostics.warn(
+            "actions/controller",
+            "Process under CPU/loop pressure; skipping this actions pass",
+          );
+          return;
+        }
         await (await import("./deployment-gate")).actionDeploymentController.tick();
         if (Date.now() - schedulesAt > 30_000) {
           schedulesAt = Date.now();
@@ -106,7 +117,10 @@ export function startActionController(): void {
       current = undefined;
       if (!stopped) {
         const took = Math.max(0, Date.now() - tickStartedAt);
-        const saturated = isLoopSaturated();
+        // The CPU gauge catches what the lag gauge cannot: a steady background
+        // burn keeps the loop responsive between bursts (lag p50 ~8ms) while
+        // CPU stays pinned — measured live on a busy deployment.
+        const saturated = isLoopSaturated() || isCpuSaturated();
         const wait = Math.min(
           TICK_MAX_MS,
           Math.max(TICK_MIN_MS, took, saturated ? TICK_SATURATED_MS : 0),

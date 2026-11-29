@@ -66,6 +66,7 @@ import {
 } from "@repo/platform/engine/lib/deployment-runtime";
 import { deploymentIsInFlight } from "@repo/platform/engine/modules/projects/deployment-flags";
 import { mapWithLimit } from "@repo/platform/engine/lib/map-with-limit";
+import { isCpuSaturated, isLoopSaturated } from "@repo/platform/engine/lib/event-loop-pressure";
 import { liveContainerStatus, liveMatchTiersForDeployment, resolveLiveServiceState } from "@repo/platform/engine/modules/services/live-state";
 import { readLogTail } from "@repo/platform/engine/modules/deployments/stability-audit.service";
 import {
@@ -636,6 +637,20 @@ async function sweepOnce(opts?: HealthSweepOptions): Promise<HealthWatchSummary>
     recovering: 0,
     errors: 0,
   };
+
+  // Advisory backpressure: incidents and their hysteresis are durable state —
+  // deferring a sweep under CPU/loop pressure delays verdicts by one pass but
+  // loses nothing, while the interactive path keeps its headroom. Health is
+  // also the most watch-heavy poller here (docker lists + inspects per
+  // workload), so it yields FIRST when the process is saturated.
+  if (isCpuSaturated() || isLoopSaturated()) {
+    errorDiagnostics.warn(
+      "modules/monitoring/health-watch",
+      "Process under CPU/loop pressure; skipping this health sweep",
+    );
+    summary.skipped++;
+    return summary;
+  }
 
   const base = getPlatform().target;
   const projects = opts?.organizationId
