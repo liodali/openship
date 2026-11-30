@@ -80,3 +80,6 @@ packages/openship/*.tgz
 # Local documentation and planning briefs
 /docs/
 /openship-discovery-sites-brief.md
+
+# Local review screenshots and generated previews (not product assets)
+/artifacts/
