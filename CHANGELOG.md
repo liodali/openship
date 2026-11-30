@@ -4,6 +4,58 @@ All notable changes to OpenShip. Versions follow [semver](https://semver.org);
 the in-app updater surfaces critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
+## 1.0.1-fork.8
+
+Fork release on top of 1.0.1-fork.7: **upstream v1.0.2 merged** (340 commits —
+hosted/dedicated OpenShip Mail, provider-based Git connections with GitLab,
+project icons, edge controls and dashboard refresh, private BuildKit pulls,
+warm build-cache retention, env-value redaction in Dockerfiles/logs) on top
+of every fork feature.
+
+### Upstream features added
+
+- **OpenShip Mail**: shared MX discovery and webmail routing, hosted domain
+  setup unification, dedicated Webmail servers with mail-plan billing,
+  mail agents + assistant surfaces, delivery-failure visibility in Sent.
+- **Git**: provider-based connections (GitLab + switch), git provider
+  previews, webhook delivery scope.
+- **Platform**: project icon URL + cleanup, edge controls/deploy links,
+  Cloud Pages schema, private-registry failure explanations, BuildKit
+  probe fixes, warm build caches, environment values kept out of
+  Dockerfiles/logs.
+
+### Fork work carried through the merge
+
+- podman/SELinux compose patches, fork publishing workflows, pinned action
+  SHAs, vhost generation 7 (unbranded 503), discovery/TLS stack, org-wide
+  domains inventory, SSH-identity-aware git-clone, and the fork.5/fork.7
+  event-loop + CPU-pressure backpressure. patch-guard: all eleven patches
+  intact.
+- **Migration journal rebuilt for the colliding numbering**: both sides had
+  shipped migrations numbered 0231+. Upstream trunk stays canonical
+  (0231-0241); the fork's discovery/TLS chain renumbered to 0242-0248 with
+  `when` re-stamps after upstream's never-applied migrations, so fresh and
+  populated databases both converge through the same journal (the migration
+  chain test suite — 13 scenarios incl. populated DBs at arbitrary cutoffs —
+  passes; the fork TLS SQL is idempotent throughout, and one bare
+  `ADD COLUMN` was hardened to `ADD COLUMN IF NOT EXISTS`).
+- The fork's content-identical copies of upstream's icon migrations
+  (fork 0238/0239 = upstream 0231/0232) were dropped in favor of the
+  upstream files.
+
+### Upgrade notes
+
+- **API + dashboard + edge + CLI** all ship content changes this time. No
+  migration is required on boot: the api auto-applies the merged journal —
+  on the deployed fork database the upstream-only migrations apply
+  (idempotent, ordered), the fork's already-applied TLS migrations are
+  skipped by their `when` stamps.
+- Snapshot reconciliation before the next `drizzle-kit generate`: regenerate
+  the merged-state snapshot (upstream's meta snapshots supersede the fork
+  chain for indices where both sides wrote migrations).
+- Tests: platform 1050 passed / db 1157+ passed; tsc clean across
+  platform, db, core, contracts, adapters, api, cli, dashboard, web.
+
 ## 1.0.1-fork.7
 
 Fork release on top of 1.0.1-fork.6: every heavy background poller now backs
