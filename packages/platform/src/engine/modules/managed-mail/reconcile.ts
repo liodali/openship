@@ -1,6 +1,7 @@
 import { repos } from "@repo/db";
 import { diagnostics } from "@repo/core/diagnostics";
 import { scheduleSystemJob } from "../../lib/system-jobs";
+import { isCpuSaturated, isLoopSaturated } from "../../lib/event-loop-pressure";
 import { reconcileSending } from "./sending";
 import { warmMailFleet } from "./fleet";
 import { reconcileMailChange } from "./plan-change";
@@ -10,6 +11,9 @@ export async function startManagedMail() {
     jobId: "managed-mail:prepare",
     cronExpression: "* * * * *",
     run: async () => {
+      // Advisory backpressure: provisioning work is durable (rows carry their
+      // state), so deferring a tick under CPU/loop pressure only delays it.
+      if (isCpuSaturated() || isLoopSaturated()) return { ok: true, deferred: true };
       await warmMailFleet();
       return { ok: true };
     },
@@ -18,6 +22,8 @@ export async function startManagedMail() {
     jobId: "managed-mail:plan-changes",
     cronExpression: "* * * * *",
     run: async () => {
+      // Advisory backpressure: plan changes retry from durable rows.
+      if (isCpuSaturated() || isLoopSaturated()) return { ok: true, deferred: true };
       for (const { organizationId, target } of await repos.managedMail.unfinishedChanges()) {
         if (!organizationId) continue;
         try {
