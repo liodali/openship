@@ -1,0 +1,94 @@
+import { CLOUD_DOCKER_IMAGE } from "@repo/adapters";
+import { AppError } from "@repo/core";
+import { dedicatedVmNamespace } from "@repo/core/managed-mail";
+import { repos } from "@repo/db";
+import { buildBackgroundContext } from "../../lib/background-context";
+import { requireWorkspaceServer } from "../../lib/cloud-workspace-scope";
+import { resolveOrgOwner } from "../../lib/org-actor";
+import { requestBuildAccess } from "../deployments/build.service";
+import { draftDedicatedWebmailApp, installDedicatedWebmailApp, summarizeWebmailProject, WEBMAIL_TEMPLATE_ID } from "../mail/webmail/webmail-install.service";
+import { dedicatedCoverage, orderLock } from "./dedicated";
+import { dedicated, type Binding, type Order } from "./dedicated-contract";
+
+async function assignedProject(row: Order) {
+  const id = row.order.webmailProjectId;
+  if (!id || !row.cloudServerId) return null;
+  const namespace = dedicatedVmNamespace(row.order, row.billingNamespace);
+  const [project, workspace] = await Promise.all([
+    repos.project.findByIdInOrganization(id, row.organizationId),
+    repos.cloudWorkspace.findByNamespace(namespace),
+  ]);
+  if (!project || project.deletedAt || project.deletionInProgress || !project.isApp || project.appTemplateId !== WEBMAIL_TEMPLATE_ID ||
+      !workspace || workspace.organizationId !== row.organizationId || workspace.remote || workspace.deletionInProgress ||
+      project.workspaceId !== workspace.id) return null;
+  const [server, vm] = await Promise.all([
+    requireWorkspaceServer(row.organizationId, workspace.id),
+    repos.cloudDockerWorkspace.find({ ownerWorkspaceId: workspace.id }, row.organizationId),
+  ]);
+  return project.serverId === server.id && vm?.workspaceId === row.cloudServerId && vm.namespace === namespace
+    ? project : null;
+}
+
+export async function customerWebmailStatus(row: Binding) {
+  dedicated(row);
+  const project = await assignedProject(row);
+  if (!project) return null;
+  return summarizeWebmailProject(project, row.hostname?.replace(/^mail\./, "") ?? null);
+}
+
+async function webmailContext(org: string) {
+  const owner = await resolveOrgOwner(org, "throw");
+  return buildBackgroundContext({ organizationId: org, userId: owner!.userId, membershipId: owner!.id, label: "dedicated-mail" });
+}
+
+export async function prepareCustomerWebmailDraft(org: string, serviceId: string) {
+  return orderLock(org).run(async () => {
+    const row = await repos.managedMail.service(org, serviceId);
+    dedicated(row);
+    if (!row.provisioning || row.orderState !== "funded" || !row.order.worker || !row.cloudServerId || row.engine ||
+        !row.order.webmailAddress || row.order.webmailProjectId || !await dedicatedCoverage(row)) return;
+    const workspace = await repos.cloudWorkspace.attachDedicatedMailVm(org, row.id, row.cloudServerId, CLOUD_DOCKER_IMAGE);
+    const server = await requireWorkspaceServer(org, workspace.id);
+    const projectId = await draftDedicatedWebmailApp(await webmailContext(org), server.id, row.id, row.order.webmailAddress);
+    await repos.managedMail.updateOrder(org, row.id, { order: { ...row.order, webmailProjectId: projectId, webmailDraft: true } });
+  });
+}
+
+/** Called under the fleet slot lock, after the worker observes a clean, running mail engine. */
+export async function prepareCustomerWebmail(row: Binding) {
+  dedicated(row);
+  if (row.orderState !== "funded" || !row.cloudServerId || !row.hostname) return null;
+  const org = row.organizationId;
+  const ctx = await webmailContext(org);
+  const draft = row.order.webmailDraft ? await assignedProject(row) : null;
+  if (row.order.webmailDraft && !draft) return null;
+  if (row.order.webmailProjectId && !draft) {
+    const project = await assignedProject(row);
+    if (!project) return null;
+    const state = await summarizeWebmailProject(project, row.hostname.replace(/^mail\./, ""));
+    if (state.installed && state.verifiedUrl) return project.id;
+    // Recover the interval between saving the project link and queueing its first build.
+    // Once a deployment exists, ordinary Apps redeploy controls own further attempts.
+    if (!await repos.deployment.findLatestByProject(project.id)) {
+      await requestBuildAccess(ctx, { projectId: project.id, serverId: project.serverId!, deployTarget: "cloud", serviceDeploymentMode: "services" });
+    }
+    return null;
+  }
+  const workspace = await repos.cloudWorkspace.attachDedicatedMailVm(org, row.id, row.cloudServerId, CLOUD_DOCKER_IMAGE);
+  const server = await requireWorkspaceServer(org, workspace.id);
+  await installDedicatedWebmailApp(ctx, {
+    serverId: server.id,
+    hostname: row.hostname,
+    draft: draft ?? undefined,
+    address: row.order.webmailAddress,
+    beforeDeploy: projectId => orderLock(org).run(async () => {
+      const latest = await repos.managedMail.service(org, row.id);
+      dedicated(latest);
+      if (!latest.provisioning || latest.orderState !== "funded" || latest.cloudServerId !== row.cloudServerId ||
+          (latest.order.webmailProjectId && latest.order.webmailProjectId !== projectId))
+        throw new AppError("The dedicated mail assignment changed during installation.", 409);
+      await repos.managedMail.updateOrder(org, row.id, { order: { ...latest.order, webmailProjectId: projectId, webmailDraft: undefined } });
+    }),
+  });
+  return null;
+}

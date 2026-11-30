@@ -269,11 +269,8 @@ describe("migration chain applies to an existing, populated database", () => {
   });
 
   test("consolidates saved images into icon_url and preserves explicit icons and resets on retry", async () => {
-    // Fork sync: upstream shipped these as 0231/0232, but the fork's discovery
-    // migrations already occupy 231–237 on live boxes — renumbered to 238/239
-    // with fresh `when` stamps so drizzle still applies them after the fork's.
-    const cutoff = journal.entries.findIndex((entry) => entry.tag === "0239_project_icon_cleanup");
-    expect(journal.entries[cutoff - 1]?.tag).toBe("0238_project_icon_url");
+    const cutoff = journal.entries.findIndex((entry) => entry.tag === "0232_project_icon_cleanup");
+    expect(journal.entries[cutoff - 1]?.tag).toBe("0231_project_icon_url");
     const legacy = migrationsPrefix(cutoff);
     const { client, db } = await freshDb();
     try {

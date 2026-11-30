@@ -143,7 +143,7 @@ describe("migration backfill (0232)", () => {
 
     // The 0232 backfill statement itself (kept in lockstep with the migration file).
     const migrationSql = readFileSync(
-      fileURLToPath(new URL("../../drizzle/0232_discovery_tls_providers.sql", import.meta.url)),
+      fileURLToPath(new URL("../../drizzle/0243_discovery_tls_providers.sql", import.meta.url)),
       "utf8",
     );
     const backfill = migrationSql.slice(migrationSql.indexOf("UPDATE \"domain\""));
