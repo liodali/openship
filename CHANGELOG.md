@@ -4,9 +4,10 @@ All notable changes to OpenShip. Versions follow [semver](https://semver.org);
 the in-app updater surfaces critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
-## 1.0.1-fork.8
+## 1.0.2-fork.1
 
-Fork release on top of 1.0.1-fork.7: **upstream v1.0.2 merged** (340 commits —
+Fork release on top of 1.0.2-fork.1 (fork base moves to upstream **v1.0.2** —
+the 1.0.1-fork.N line ended at fork.7): **upstream v1.0.2 merged** (340 commits —
 hosted/dedicated OpenShip Mail, provider-based Git connections with GitLab,
 project icons, edge controls and dashboard refresh, private BuildKit pulls,
 warm build-cache retention, env-value redaction in Dockerfiles/logs) on top
