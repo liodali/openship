@@ -36,7 +36,12 @@ if (!process.argv.includes("--check")) {
             [`packages/${name}/src/index.ts`],
           ]),
         ),
+        // The v1.0.2 merge routes the native entry through upstream's managed
+        // mail module (kernel.mail → @repo/core/managed-mail types) — the
+        // client build below already mapped these; the native dts needs the
+        // same set or the guard at the bottom throws on the leftover import.
         "@repo/platform/native": ["packages/platform/src/native-host.ts"],
+        "@repo/core/managed-mail": ["packages/core/src/mail-server/managed-mail.ts"],
         "@repo/platform/source-files": [
           "packages/platform/src/source-files.ts",
         ],
