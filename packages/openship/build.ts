@@ -69,7 +69,26 @@ if (!process.argv.includes("--check")) {
     outDir: join(dist, "sdk"),
     format: ["esm", "cjs"],
     target: "node22",
-    dts: sdkDts,
+    dts: {
+      resolve: [/^@repo\//],
+      compilerOptions: {
+        baseUrl: root,
+        paths: {
+          ...Object.fromEntries(
+            ["sdk", "platform", "contracts", "core", "commands"].map((name) => [
+              `@repo/${name}`,
+              [`packages/${name}/src/index.ts`],
+            ]),
+          ),
+          "@repo/platform/native": ["packages/platform/src/native-host.ts"],
+          "@repo/core/managed-mail": ["packages/core/src/mail-server/managed-mail.ts"],
+          "@repo/platform/source-files": [
+            "packages/platform/src/source-files.ts",
+          ],
+          "@repo/db/lock": ["packages/db/src/pglite-lock.ts"],
+        },
+      },
+    },
     noExternal: [/^@repo\//],
   });
   cpSync(join(root, "LICENSE"), join(packageDir, "LICENSE"));

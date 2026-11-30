@@ -4,6 +4,58 @@ All notable changes to OpenShip. Versions follow [semver](https://semver.org);
 the in-app updater surfaces critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
+## 1.0.1-fork.8
+
+Fork release on top of 1.0.1-fork.7: **upstream v1.0.2 merged** (340 commits —
+hosted/dedicated OpenShip Mail, provider-based Git connections with GitLab,
+project icons, edge controls and dashboard refresh, private BuildKit pulls,
+warm build-cache retention, env-value redaction in Dockerfiles/logs) on top
+of every fork feature.
+
+### Upstream features added
+
+- **OpenShip Mail**: shared MX discovery and webmail routing, hosted domain
+  setup unification, dedicated Webmail servers with mail-plan billing,
+  mail agents + assistant surfaces, delivery-failure visibility in Sent.
+- **Git**: provider-based connections (GitLab + switch), git provider
+  previews, webhook delivery scope.
+- **Platform**: project icon URL + cleanup, edge controls/deploy links,
+  Cloud Pages schema, private-registry failure explanations, BuildKit
+  probe fixes, warm build caches, environment values kept out of
+  Dockerfiles/logs.
+
+### Fork work carried through the merge
+
+- podman/SELinux compose patches, fork publishing workflows, pinned action
+  SHAs, vhost generation 7 (unbranded 503), discovery/TLS stack, org-wide
+  domains inventory, SSH-identity-aware git-clone, and the fork.5/fork.7
+  event-loop + CPU-pressure backpressure. patch-guard: all eleven patches
+  intact.
+- **Migration journal rebuilt for the colliding numbering**: both sides had
+  shipped migrations numbered 0231+. Upstream trunk stays canonical
+  (0231-0241); the fork's discovery/TLS chain renumbered to 0242-0248 with
+  `when` re-stamps after upstream's never-applied migrations, so fresh and
+  populated databases both converge through the same journal (the migration
+  chain test suite — 13 scenarios incl. populated DBs at arbitrary cutoffs —
+  passes; the fork TLS SQL is idempotent throughout, and one bare
+  `ADD COLUMN` was hardened to `ADD COLUMN IF NOT EXISTS`).
+- The fork's content-identical copies of upstream's icon migrations
+  (fork 0238/0239 = upstream 0231/0232) were dropped in favor of the
+  upstream files.
+
+### Upgrade notes
+
+- **API + dashboard + edge + CLI** all ship content changes this time. No
+  migration is required on boot: the api auto-applies the merged journal —
+  on the deployed fork database the upstream-only migrations apply
+  (idempotent, ordered), the fork's already-applied TLS migrations are
+  skipped by their `when` stamps.
+- Snapshot reconciliation before the next `drizzle-kit generate`: regenerate
+  the merged-state snapshot (upstream's meta snapshots supersede the fork
+  chain for indices where both sides wrote migrations).
+- Tests: platform 1050 passed / db 1157+ passed; tsc clean across
+  platform, db, core, contracts, adapters, api, cli, dashboard, web.
+
 ## 1.0.1-fork.7
 
 Fork release on top of 1.0.1-fork.6: every heavy background poller now backs
@@ -224,6 +276,83 @@ page for retained services.
 - Rebuild/update the API and dashboard images; the edge image and CLI are
   unchanged. After `openship update`, the generation-7 sweep converts existing
   retained vhosts on API startup.
+## 1.0.2
+
+**Recommended update** for GitLab connections, Cloud deployment reliability,
+Compose imports, and certificate renewal on remote edges.
+
+### Git and deployments
+
+- **GitLab.com connections** — connect with OAuth or an access token, or link the
+  host GitLab CLI on supported installations. Browse repositories, detect stacks,
+  deploy, and enable Auto Deploy through a signed repository webhook. GitHub and
+  GitLab share the repository picker and deployment pipeline (#1871, #1875).
+- **Deployment destinations** — choose the target after clicking Deploy and
+  avoid defaulting to a Cloud space without an active plan (#1826, #1828).
+- **Compose builds and imports** — pull registry images alongside source builds.
+  Honor Compose memory units, empty published ports, and `extra_hosts`.
+  Validate health check durations in `openship.json` (#1827, #1846, #1847, #1849, #1850).
+- **Folder imports and environment variables** — handle multibyte PAX archive
+  records and reveal shared Compose values through the project-level store
+  with authorization and auditing (#1843, #1852).
+- **Image updates** — recover missing source files and simplify reviewing image
+  changes before creating a source update pull request (#1831).
+- **Rollback retention** — default to two previous deployments on new instances.
+  Existing retention settings and project overrides keep their saved values (#1839).
+
+### Cloud, networking, and TLS
+
+- **Cloud provisioning** — initialize the scoped VM runtime and verify that its
+  gateway is reachable before starting builds. Enable the edge ingress gate and
+  report blocked route publication (#1861).
+- **Cloud metrics and domain verification** — use the Oblien SDK v4, read
+  edge traffic aggregates for the selected server, verify domain ownership
+  using namespace DNS proofs, and recover tunnel retries (#1835).
+- **Controller isolation** — require a destination executor for Cloud Docker
+  checkout and static output extraction. Package uploaded folders without
+  inspecting their Git metadata on the controller (#1876).
+- **Certificate renewal** — stage temporary DNS-01 hooks and ACME credentials
+  inside the remote Certbot container so OrbStack bind-mount permissions do not
+  block renewal (#1842).
+- **Routing diagnostics** — clear the warning for a removed hostname, name the
+  selected ingress credential in settings when it cannot manage a zone, and
+  identify the affected component in monitoring update notices (#1837, #1859, #1868).
+- **K3s provisioning** — use a Kubernetes minor compatible with the bundled
+  PostgreSQL operator and report compatibility before enabling the add-on (#1865).
+
+### Mail and webhook delivery
+
+- **Cloud system mail** — route password resets, verification codes, invitations,
+  and other platform mail through the Oblien API with a consistent no-reply
+  sender and idempotent retries. Apply per-recipient limits to signup and
+  recovery messages after validating the request (#1869, #1870, #1872).
+- **Webmail sender** — send from the signed-in mailbox address (#1863).
+- **Webhook failures** — show delivery errors in the dashboard and keep failed
+  deliveries retryable. Unexpected exceptions stay in server diagnostics
+  while callers receive a retry message (#1856, #1875).
+
+### Dashboard, CLI, and website
+
+- **Settings and setup** — rename a workspace in Team settings, manage
+  repository connections from Git settings, and keep server setup usable
+  while Manage plan checks run (#1829, #1830, #1832).
+- **Dashboard and assistant** — keep long domains inside the project sidebar
+  and resolve the shared assistant runtime without a startup import cycle
+  (#1799, #1853).
+- **Self-hosted CLI** — read Compose `.env` values using Compose-compatible
+  parsing (#1851).
+- **Pricing and referrals** — update Cloud pricing and uptime information,
+  link dedicated quotes to the contact form, and validate referral products
+  against the current Oblien contract (#1834, #1855, #1860).
+- **Website** — add the deployments page, refresh mail pricing and localized
+  marketing pages, and add Google Tag Manager to the website (#1866, #1873).
+
+### Upgrade notes
+
+- Upgrade the API, dashboard, edge, Desktop, and CLI components you run.
+  The API applies the Git provider and rollback-default migrations.
+- For a new GitLab.com project, enable Auto Deploy in the project's Git
+  settings with an account that can manage the repository webhook.
 
 ## 1.0.1
 
