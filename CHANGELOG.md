@@ -4,6 +4,37 @@ All notable changes to OpenShip. Versions follow [semver](https://semver.org);
 the in-app updater surfaces critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
+## 1.0.2-fork.3
+
+Fork release on top of 1.0.2-fork.2: patch-discovery scheduling closes its
+remaining pressure gaps — event-triggered sweeps respect the CPU gauge,
+pressure-skipped ticks keep watcher leases alive, and the event→sweep backlog
+is bounded.
+
+### Performance / stability
+
+- **Event sweeps respect CPU pressure** (`discovery-watch.ts`): a container
+  event burst firing into a saturated box used to launch a full fresh scan
+  (docker lists + SSH vhost reads + cert probes) regardless of load — only the
+  recurring cron tick consulted the gauge. The debounce now defers under
+  saturation, re-arming every 15s and RETAINING the pending sweep until the
+  gauge clears; the event that requested convergence is never dropped.
+- **Skipped ticks no longer cascade into watcher reconnects**: the cron body's
+  pressure skip dropped the watcher-lease renewal too, so ~3 skipped minutes
+  (lease 150s vs the 60s tick) expired every container-event subscription —
+  dropping each stream and reconnecting, with a fresh sweep per re-arm, as
+  pressure cleared. Skipped ticks now renew leases RENEW-ONLY (in-memory; no
+  runtime setup); arming new subscriptions waits for a clean tick.
+- **Bounded sweep backlog** (one in-flight sweep + one owed rerun per server):
+  a burst landing during an in-flight sweep used to enqueue another full sweep
+  behind the per-server queue — serialization prevents overlap, not growth.
+  Mid-flight events now coalesce into a single rerun, rechecking pressure when
+  the in-flight sweep settles; a drained watcher schedules nothing.
+
+### Upgrade notes
+
+- **API image only** (dashboard, edge and CLI unchanged). No migration.
+
 ## 1.0.2-fork.2
 
 Fork release on top of 1.0.2-fork.1: the Actions controller's GitHub workflow
