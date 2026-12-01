@@ -15,7 +15,7 @@
     },
     "apps/api": {
       "name": "@repo/api",
-      "version": "1.0.2-fork.1",
+      "version": "1.0.2-fork.2",
       "dependencies": {
         "@better-auth/core": "1.7.15",
         "@better-auth/drizzle-adapter": "1.7.15",
@@ -62,7 +62,7 @@
     },
     "apps/cli": {
       "name": "@repo/cli",
-      "version": "1.0.2-fork.1",
+      "version": "1.0.2-fork.2",
       "bin": {
         "openship": "./dist/node-entry.js",
       },
@@ -144,7 +144,7 @@
     },
     "apps/desktop": {
       "name": "@repo/desktop",
-      "version": "1.0.2-fork.1",
+      "version": "1.0.2-fork.2",
       "dependencies": {
         "@repo/core": "workspace:*",
         "@repo/onboarding": "workspace:*",
@@ -167,7 +167,7 @@
     },
     "apps/email": {
       "name": "@repo/email",
-      "version": "1.0.2-fork.1",
+      "version": "1.0.2-fork.2",
     },
     "apps/mail-desktop": {
       "name": "@repo/mail-desktop",
@@ -184,7 +184,7 @@
     },
     "apps/web": {
       "name": "@repo/web",
-      "version": "1.0.2-fork.1",
+      "version": "1.0.2-fork.2",
       "dependencies": {
         "@repo/contracts": "workspace:*",
         "@repo/core": "workspace:*",
@@ -338,7 +338,7 @@
     },
     "packages/openship": {
       "name": "openship",
-      "version": "1.0.2-fork.1",
+      "version": "1.0.2-fork.2",
       "bin": {
         "openship": "./dist/node-entry.js",
       },
@@ -363,7 +363,7 @@
     },
     "packages/platform": {
       "name": "@repo/platform",
-      "version": "1.0.2-fork.1",
+      "version": "1.0.2-fork.2",
       "dependencies": {
         "@actions/expressions": "0.3.61",
         "@actions/workflow-parser": "0.3.61",

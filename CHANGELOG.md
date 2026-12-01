@@ -4,6 +4,26 @@ All notable changes to OpenShip. Versions follow [semver](https://semver.org);
 the in-app updater surfaces critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
+## 1.0.2-fork.2
+
+Fork release on top of 1.0.2-fork.1: the Actions controller's GitHub workflow
+sync runs every 5 minutes after a success instead of every 30 seconds.
+
+### Performance / stability
+
+- **GitHub workflow sync cadence** (`finishGitHubSync` success delay 30s to
+  5 minutes): with N enabled workflows the old delay meant N syncs per
+  half-minute, each a DB read + an installation-token mint + a GitHub API call
+  + per-run DB writes. A 24h check on fork.1 showed the API settling at a flat
+  ~25% CPU with memory swinging 788MB to 1.4GB and the CPU-pressure gate firing
+  652 times a day; a CPU profile pointed at this loop as the largest named
+  workload. Webhook deliveries already converge run state on change, so the
+  poll is only the recovery path. Failed syncs keep their 60s retry.
+
+### Upgrade notes
+
+- **API image only** (dashboard, edge and CLI unchanged). No migration.
+
 ## 1.0.2-fork.1
 
 Fork release on top of 1.0.2-fork.1 (fork base moves to upstream **v1.0.2** —
