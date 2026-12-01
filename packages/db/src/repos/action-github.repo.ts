@@ -23,6 +23,9 @@ import { organization } from "../schema/organization";
 import { actionRunnerAllocationCount } from "./action-runner-allocation";
 
 export type ActionRunnerSession = typeof actionRunnerSession.$inferSelect;
+
+/** Reschedule delay after a successful GitHub workflow sync — see finishGitHubSync. */
+export const GITHUB_SYNC_SUCCESS_DELAY_MS = 5 * 60_000;
 type Workflow = typeof actionWorkflow.$inferSelect;
 type Run = typeof actionRun.$inferInsert;
 type Job = typeof actionJob.$inferInsert;
@@ -169,7 +172,17 @@ export function createActionGitHubRepo(db: Database) {
       id: string,
       owner: string,
       error: string | null,
-      delayMs = 30_000,
+      // How long a SUCCESSFUL sync waits before the next one. Was 30s: with N
+      // enabled workflows that is N syncs per half-minute, each one a DB read +
+      // an installation-token mint (JWT sign + DB) + a GitHub API call + per-run
+      // DB writes, all paying the per-promise async-tracking tax. Measured on a
+      // busy self-hosted box with 6 workflows, that loop was the single largest
+      // named workload in CPU profiles and kept the process pinned until the
+      // CPU-pressure gate had to skip it ~650 times a day. Webhook deliveries
+      // already converge run state the moment it changes (settle deliveries +
+      // inbox tick), so this poll is only the recovery path — 5 minutes is
+      // plenty. Failures pass their own shorter delay (60s).
+      delayMs = GITHUB_SYNC_SUCCESS_DELAY_MS,
     ) {
       if (!error) {
         const [failed] = await db
