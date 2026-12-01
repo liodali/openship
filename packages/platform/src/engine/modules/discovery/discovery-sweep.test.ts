@@ -116,6 +116,12 @@ vi.mock("../credentials/credential.service", () => ({
   ),
 }));
 
+const pressureState = { cpu: false, loop: false };
+vi.mock("../../lib/event-loop-pressure", () => ({
+  isCpuSaturated: () => pressureState.cpu,
+  isLoopSaturated: () => pressureState.loop,
+}));
+
 const { sweepDiscovery, sweepServerDiscovery, startDiscoverySweep, runInServerQueue } = await import("./discovery-sweep");
 const { scheduleSystemJob } = await import("../../lib/system-jobs");
 
@@ -132,6 +138,8 @@ function enable(serverId: string, organizationId: string | null, settings?: Part
 
 beforeEach(() => {
   vi.clearAllMocks();
+  pressureState.cpu = false;
+  pressureState.loop = false;
   cleanupRepo.findStaleIssuedForServer.mockResolvedValue([]);
   sweepCredentialRepo.findById.mockResolvedValue(undefined);
   sweepDomainRepo.getTlsPolicy.mockResolvedValue(undefined);
@@ -414,6 +422,40 @@ describe("startDiscoverySweep", () => {
     await vi.waitFor(() => expect(jobRun).toBeDefined());
     const jobSummary = await jobRun!();
     expect(jobSummary).toMatchObject({ servers: 2, failed: 0, repaired: 2, retained: 2, requeued: 2 });
+  });
+
+  it("a pressure-skipped tick renews watcher leases RENEW-ONLY, and the next clean tick resumes sweeping", async () => {
+    // The reconnect-churn regression: the skip used to drop the watcher
+    // renewal too, so ~3 skipped minutes (lease 150s vs the 60s tick) expired
+    // every subscription — dropping each container-event stream and
+    // reconnecting, with a fresh sweep per re-arm, as pressure cleared.
+    enable("srv_1", "org_1");
+    let jobRun: (() => Promise<Record<string, unknown>>) | undefined;
+    vi.mocked(scheduleSystemJob).mockImplementationOnce(async (opts) => {
+      jobRun = opts.run as () => Promise<Record<string, unknown>>;
+    });
+    await startDiscoverySweep();
+    // Drain the startup inventory first so its calls don't blur the assertions.
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(renew).toHaveBeenCalledWith(["srv_1"]));
+    scan.mockClear();
+    renew.mockClear();
+
+    // The skipped tick: nothing swept, but the lease renewal still runs —
+    // in-memory only (renew-only), never an arm/runtime setup.
+    pressureState.cpu = true;
+    const skipped = await jobRun!();
+    expect(skipped).toMatchObject({ servers: 0, failed: 0 });
+    expect(scan).not.toHaveBeenCalled();
+    expect(renew).toHaveBeenCalledExactlyOnceWith(["srv_1"], { renewOnly: true });
+
+    // The next clean tick sweeps normally and renewal re-arms again.
+    renew.mockClear();
+    pressureState.cpu = false;
+    const summary = await jobRun!();
+    expect(summary).toMatchObject({ servers: 1, failed: 0 });
+    expect(scan).toHaveBeenCalledOnce();
+    expect(renew).toHaveBeenCalledExactlyOnceWith(["srv_1"]);
   });
 
 });
