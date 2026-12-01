@@ -29,7 +29,28 @@
  * the next tick (≤60s outage — that cadence IS the backoff), unsupported
  * runtimes (`supports("containerEvents")`) simply never get a watcher and run
  * on the poll alone, and scan health stays visible through the settings row's
- * `lastScanAt`/`lastScanError` exactly as for poll-only servers.
+ * `lastScanAt`/`lastScanError` exactly as for poll-only servers. A tick the
+ * cron SKIPS under CPU/loop pressure still renews leases (renew-only: no
+ * runtime setup) — skipped sweeps must never cascade into lease expiries and
+ * reconnect churn; only ARMING new subscriptions waits for a clean tick.
+ *
+ * ── Pressure ─────────────────────────────────────────────────────────────────
+ * The debounced sweep consults the process pressure gauge (the same advisory
+ * backpressure every background poller honors): a fresh scan is docker lists,
+ * SSH vhost reads, and cert probes — under saturation it yields to interactive
+ * traffic. The event is RETAINED, not dropped: the pending sweep re-arms at a
+ * slower cadence until the gauge clears, then sweeps with fresh inventory. The
+ * recurring poll is the convergence backstop; drain (disable/forget/shutdown)
+ * still cancels retained work.
+ *
+ * ── Backlog bound ────────────────────────────────────────────────────────────
+ * Events landing DURING an in-flight sweep never stack more sweeps: the
+ * per-server queue would serialize them, but serialization is not a bound.
+ * At most ONE sweep is in flight and at most ONE rerun is owed — every
+ * transition that lands mid-flight coalesces into that rerun, which starts
+ * when the in-flight sweep settles, rechecking pressure first (a saturated
+ * box defers the owed rerun behind the retry cadence, still retained).
+ * Convergence needs the LATEST state, not every intermediate pass.
  *
  * ── The lease ────────────────────────────────────────────────────────────────
  * Each renewal vouches for its subscriptions for LEASE_MS (comfortably more
@@ -54,12 +75,21 @@ import { repos } from "@repo/db";
 import type { RuntimeAdapter } from "@repo/adapters";
 import { createServerDockerRuntime } from "../../lib/deployment-runtime";
 import { trackBackgroundWork } from "../../lib/background-work";
+import { isCpuSaturated, isLoopSaturated } from "../../lib/event-loop-pressure";
 import { sweepServerDiscovery } from "./discovery-sweep";
 
 /** How long one renewal vouches for a group (container-events: 150s). */
 const LEASE_MS = 150_000;
 /** Burst coalescing: one `docker stop` emits kill+die+stop; one sweep answers all. */
 const DEBOUNCE_MS = 1_500;
+/**
+ * Pressure-deferral retry cadence: a sweep deferred by CPU/loop saturation is
+ * RETAINED — re-armed at this interval until the gauge clears (then swept
+ * with fresh inventory). Slower than the burst debounce so a saturated box
+ * only pays a gauge read per retry, faster than the 60s poll so convergence
+ * stays prompt once pressure passes.
+ */
+const PRESSURE_RETRY_MS = 15_000;
 
 interface DiscoveryWatcher {
   /** Drains the runtime's event subscription. */
@@ -67,8 +97,24 @@ interface DiscoveryWatcher {
   /** The held-open runtime (long-lived loopback/SSH for remote boxes). */
   runtime: RuntimeAdapter;
   leasedUntil: number;
-  /** Pending debounced sweep timer for this server. */
+  /**
+   * Pending debounced sweep timer for this server. NEVER armed while a sweep
+   * is in flight — during flight the only pending marker is `rerunPending`.
+   */
   debounce: NodeJS.Timeout | null;
+  /**
+   * A sweep is queued/running for this server (through the per-server queue —
+   * includes waiting behind a cron/operator pass). The backlog bound: at most
+   * ONE sweep in flight plus ONE owed rerun; events during flight coalesce
+   * into the rerun instead of stacking more full sweeps behind the queue
+   * (serialization prevents overlap, it does not bound the backlog).
+   */
+  sweepInFlight: boolean;
+  /**
+   * ONE rerun owed: a transition landed while the sweep was in flight. Set
+   * only while `sweepInFlight`, consumed (pressure-gated) when it settles.
+   */
+  rerunPending: boolean;
   /**
    * Self-expiry: armed per renewal, fires if nobody renews. Deliberately a
    * timer, not a check on the next sweep — the case that matters most is the
@@ -102,23 +148,80 @@ function armExpiry(serverId: string, watcher: DiscoveryWatcher): NodeJS.Timeout 
   return timer;
 }
 
-/** Burst-coalesced sweep trigger: events schedule, the timer sweeps once. */
-function scheduleSweep(serverId: string, watcher: DiscoveryWatcher): void {
+/** Burst-coalesced sweep trigger: events schedule, the timer sweeps once.
+ *
+ *  Pressure-deferred, never dropped: when the gauge fires, the pending sweep
+ *  re-arms at PRESSURE_RETRY_MS and retries — the event that requested this
+ *  convergence is retained until it can run (drain still cancels it).
+ *
+ *  Backlog-bounded: a sweep already in flight never gets stacked behind.
+ *  Events landing mid-flight coalesce into ONE owed rerun (started when the
+ *  in-flight sweep settles, pressure-gated) — the per-server queue would
+ *  serialize stacked sweeps, but serialization is not a bound, and
+ *  convergence needs the LATEST state, not every intermediate pass.
+ */
+function scheduleSweep(serverId: string, watcher: DiscoveryWatcher, delayMs: number = DEBOUNCE_MS): void {
+  if (watcher.sweepInFlight) {
+    watcher.rerunPending = true;
+    return;
+  }
   if (watcher.debounce) clearTimeout(watcher.debounce);
   watcher.debounce = setTimeout(() => {
     watcher.debounce = null;
-    // Events are the accelerator precisely because state JUST changed: the
-    // sweep must read fresh inventory, never reconcile the last poll's cache.
-    void trackBackgroundWork(
-      sweepServerDiscovery(serverId, watcher.organizationId, { fresh: true }).catch((error) => {
+    // Advisory backpressure — the same gauge every background poller honors.
+    // A fresh scan is docker lists + SSH vhost reads + cert probes: running it
+    // under CPU/loop saturation competes with interactive traffic for nothing
+    // (the recurring poll is the convergence backstop). The request is NOT
+    // dropped: retain the pending sweep by re-arming at the retry cadence.
+    if (isCpuSaturated() || isLoopSaturated()) {
+      errorDiagnostics.warn(
+        "platform/engine/modules/discovery/discovery-watch",
+        `[discovery-watch] CPU/loop pressure; deferring the pending sweep for ${serverId}`,
+      );
+      scheduleSweep(serverId, watcher, PRESSURE_RETRY_MS);
+      return;
+    }
+    startSweep(serverId, watcher);
+  }, delayMs);
+  watcher.debounce.unref?.();
+}
+
+/**
+ * Run the FRESH-inventory sweep for one server, marked in flight for the
+ * backlog bound. On settle, consume the owed rerun if any — identity-guarded
+ * (a drained watcher schedules nothing: a re-armed replacement owns the key,
+ * a disabled server gets no rerun — the poll remains its convergence path) —
+ * and RECHECKING pressure first, exactly like a fresh event: a rerun landing
+ * on a saturated box defers behind the retry cadence, still owed.
+ */
+function startSweep(serverId: string, watcher: DiscoveryWatcher): void {
+  watcher.sweepInFlight = true;
+  void trackBackgroundWork(
+    sweepServerDiscovery(serverId, watcher.organizationId, { fresh: true })
+      .catch((error) => {
         errorDiagnostics.warn(
           "platform/engine/modules/discovery/discovery-watch",
           `[discovery-watch] event-triggered sweep failed for ${serverId}: ${safeErrorMessage(error)}`,
         );
+      })
+      .finally(() => {
+        watcher.sweepInFlight = false;
+        if (watchers.get(serverId) !== watcher) return; // drained mid-flight
+        if (!watcher.rerunPending) return;
+        watcher.rerunPending = false;
+        // Pressure recheck BEFORE the rerun (the reviewer's gate): the owed
+        // work is retained — handed to the retry timer, never dropped.
+        if (isCpuSaturated() || isLoopSaturated()) {
+          errorDiagnostics.warn(
+            "platform/engine/modules/discovery/discovery-watch",
+            `[discovery-watch] CPU/loop pressure; deferring the pending sweep for ${serverId}`,
+          );
+          scheduleSweep(serverId, watcher, PRESSURE_RETRY_MS);
+          return;
+        }
+        startSweep(serverId, watcher);
       }),
-    );
-  }, DEBOUNCE_MS);
-  watcher.debounce.unref?.();
+  );
 }
 
 async function armWatcher(serverId: string, organizationId: string): Promise<void> {
@@ -173,6 +276,8 @@ async function armWatcher(serverId: string, organizationId: string): Promise<voi
       runtime,
       leasedUntil: Date.now() + LEASE_MS,
       debounce: null,
+      sweepInFlight: false,
+      rerunPending: false,
       expiry: undefined as unknown as NodeJS.Timeout,
       organizationId,
     };
@@ -232,8 +337,21 @@ function dropClosedWatcher(serverId: string, watcher: DiscoveryWatcher): void {
  *   - no startup hook needed — the first sweep arms;
  *   - a disabled/forgotten server's subscription expires itself within ~2.5min;
  *   - a dead stream re-arms on the next tick (the backoff cadence).
+ *
+ * `renewOnly` (pressure-skipped ticks): renew the LEASES of live
+ * subscriptions and drain the disabled/expired — never ARM new ones. Arming
+ * creates a runtime (an SSH/loopback setup); renewal of an existing
+ * subscription is pure in-memory. A pressure-skipped tick therefore keeps
+ * every live stream connected — skipped sweeps cannot cascade into lease
+ * expiries and reconnect churn — while new subscriptions wait for a clean
+ * tick. The enabled-set filter still applies: a disabled server is drained
+ * even in renew-only mode, because disable must cancel out-of-band sweeps
+ * regardless of pressure.
  */
-export async function renewDiscoveryWatchers(enabledServerIds: string[]): Promise<void> {
+export async function renewDiscoveryWatchers(
+  enabledServerIds: string[],
+  options?: { renewOnly?: boolean },
+): Promise<void> {
   if (fenced) return; // shutdown: renewal would re-arm against closing resources
   const enabled = new Set(enabledServerIds);
   const now = Date.now();
@@ -244,8 +362,9 @@ export async function renewDiscoveryWatchers(enabledServerIds: string[]): Promis
       existing.leasedUntil = now + LEASE_MS;
       clearTimeout(existing.expiry);
       existing.expiry = armExpiry(serverId, existing);
-      continue;
+      continue; // live subscription: just renew the lease
     }
+    if (options?.renewOnly) continue; // pressure: no runtime setup; arm on a clean tick
     const server = await repos.server.get(serverId);
     if (!server?.organizationId) continue; // orphaned/tenant-less: poll alone, reported
     await armWatcher(serverId, server.organizationId);

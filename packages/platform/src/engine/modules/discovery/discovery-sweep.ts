@@ -350,6 +350,23 @@ export async function sweepDiscovery(options?: { fresh?: boolean }): Promise<Dis
 }
 
 /**
+ * Watcher leases for a pressure-SKIPPED tick (see `startDiscoverySweep`):
+ * resolve the enabled server ids and renew their subscriptions in
+ * renew-only mode — leases stay alive, no runtime setup, and a disabled
+ * server still loses its watcher because the enabled-set filter is what
+ * makes disable cancel out-of-band sweeps.
+ */
+async function renewWatcherLeasesForSkippedTick(): Promise<void> {
+  const sweepable = await repos.discovery.listSweepableServerIds();
+  const enabledIds: string[] = [];
+  for (const { serverId } of sweepable) {
+    const settings = await repos.discovery.getSettings(serverId).catch(() => null);
+    if (settings?.enabled) enabledIds.push(serverId);
+  }
+  await renewDiscoveryWatchers(enabledIds, { renewOnly: true });
+}
+
+/**
  * Register the recurring sweep and run the startup inventory immediately.
  * Idempotent per job id. Called from API startup (self-hosted).
  */
@@ -367,6 +384,18 @@ export async function startDiscoverySweep(): Promise<void> {
           "modules/discovery/discovery-sweep",
           "Process under CPU/loop pressure; skipping this discovery sweep",
         );
+        // The SKIP must not cascade into watcher reconnects: leases (150s vs
+        // the 60s tick) would expire after ~3 skipped minutes, dropping every
+        // container-event stream and reconnecting — with a fresh sweep per
+        // re-arm — as pressure clears. Renewal of a live subscription is
+        // in-memory, so keep the leases alive here (renew-only: no runtime
+        // setup); arming NEW subscriptions waits for an unskipped tick.
+        await renewWatcherLeasesForSkippedTick().catch((error) => {
+          errorDiagnostics.warn(
+            "platform/engine/modules/discovery/discovery-sweep",
+            `[discovery-sweep] pressure-skip watcher lease renewal failed: ${safeErrorMessage(error)}`,
+          );
+        });
         return { servers: 0, failed: 0, repaired: 0, retained: 0, requeued: 0 };
       }
       const summary = await sweepDiscovery(); // cron poll: interval-gated

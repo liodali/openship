@@ -25,6 +25,12 @@ vi.mock("../../lib/background-work", () => ({
   trackBackgroundWork: (p: Promise<unknown>) => p,
 }));
 
+const pressure = { cpu: false, loop: false };
+vi.mock("../../lib/event-loop-pressure", () => ({
+  isCpuSaturated: () => pressure.cpu,
+  isLoopSaturated: () => pressure.loop,
+}));
+
 interface RuntimeFixture {
   runtime: RuntimeAdapter;
   events: Array<(event: unknown) => void>;
@@ -84,6 +90,8 @@ beforeEach(() => {
   state.servers = {};
   runtimeFixtures.clear();
   runtimeGates.clear();
+  pressure.cpu = false;
+  pressure.loop = false;
 });
 
 afterEach(() => {
@@ -184,6 +192,108 @@ describe("renewDiscoveryWatchers", () => {
     expect(sweep).toHaveBeenCalledWith("srv_1", "org_1", { fresh: true });
   });
 
+  it("a sweep firing under CPU pressure is DEFERRED and RETAINED — it sweeps fresh once the gauge clears", async () => {
+    // P2: a bare pressure skip would DROP the event that requested this
+    // convergence (a container just stopped — its vhost must be retained).
+    // The pending sweep must re-arm and retry until the gauge clears.
+    enable("srv_1");
+    await renewDiscoveryWatchers(["srv_1"]);
+    const [onEvent] = runtimeFixtures.get("srv_1")!.events;
+    pressure.cpu = true;
+    onEvent({ action: "die" });
+    await vi.advanceTimersByTimeAsync(2_000); // the burst debounce fires into the gauge
+    expect(sweep).not.toHaveBeenCalled(); // deferred, not swept
+    await vi.advanceTimersByTimeAsync(15_000); // a retry cadence later, still saturated
+    expect(sweep).not.toHaveBeenCalled(); // STILL retained, still pending
+    pressure.cpu = false;
+    await vi.advanceTimersByTimeAsync(15_000); // the next retry finds a quiet process
+    expect(sweep).toHaveBeenCalledExactlyOnceWith("srv_1", "org_1", { fresh: true });
+  });
+
+  it("an event during a pressure deferral still coalesces into ONE pending sweep", async () => {
+    enable("srv_1");
+    await renewDiscoveryWatchers(["srv_1"]);
+    const [onEvent] = runtimeFixtures.get("srv_1")!.events;
+    pressure.loop = true;
+    onEvent({ action: "die" });
+    await vi.advanceTimersByTimeAsync(2_000); // deferred; a retry is pending
+    onEvent({ action: "stop" }); // a fresh transition resets the debounce
+    await vi.advanceTimersByTimeAsync(1_400);
+    expect(sweep).not.toHaveBeenCalled(); // still inside the reset debounce window
+    pressure.loop = false;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sweep).toHaveBeenCalledExactlyOnceWith("srv_1", "org_1", { fresh: true });
+  });
+
+  it("an event burst during an in-flight sweep coalesces into ONE rerun, not a stacked queue entry", async () => {
+    // P2 backlog bound: the per-server queue serializes sweeps, but
+    // serialization is not a bound — every burst during flight used to arm
+    // another debounce and enqueue another FULL sweep behind it. Events
+    // during flight must coalesce into the single owed rerun.
+    enable("srv_1");
+    let releaseSweep: ((value: { serverId: string; failed: Array<"scan" | "reconcile" | "repair"> }) => void) | undefined;
+    const gated = new Promise<{ serverId: string; failed: Array<"scan" | "reconcile" | "repair"> }>((resolve) => {
+      releaseSweep = resolve;
+    });
+    sweep.mockImplementationOnce(() => gated); // hold sweep #1 in flight
+    await renewDiscoveryWatchers(["srv_1"]); // arming schedules the connect sweep
+    const [onEvent] = runtimeFixtures.get("srv_1")!.events;
+    await vi.advanceTimersByTimeAsync(2_000); // sweep #1 starts (gated, in the air)
+    expect(sweep).toHaveBeenCalledTimes(1);
+    onEvent({ action: "die" });
+    onEvent({ action: "stop" }); // a burst lands mid-flight
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sweep).toHaveBeenCalledTimes(1); // coalesced into the owed rerun — nothing stacked
+    releaseSweep!({ serverId: "srv_1", failed: [] }); // sweep #1 settles
+    await vi.advanceTimersByTimeAsync(1); // the finally consumes the rerun (pressure clear → immediate)
+    expect(sweep).toHaveBeenCalledTimes(2); // exactly ONE rerun for the whole burst
+    await vi.advanceTimersByTimeAsync(30_000); // no hidden follow-up timer
+    expect(sweep).toHaveBeenCalledTimes(2);
+  });
+
+  it("the owed rerun RECHECKS pressure: a saturated box defers it, retained, until the gauge clears", async () => {
+    enable("srv_1");
+    let releaseSweep: ((value: { serverId: string; failed: Array<"scan" | "reconcile" | "repair"> }) => void) | undefined;
+    const gated = new Promise<{ serverId: string; failed: Array<"scan" | "reconcile" | "repair"> }>((resolve) => {
+      releaseSweep = resolve;
+    });
+    sweep.mockImplementationOnce(() => gated);
+    await renewDiscoveryWatchers(["srv_1"]);
+    const [onEvent] = runtimeFixtures.get("srv_1")!.events;
+    await vi.advanceTimersByTimeAsync(2_000); // sweep #1 in flight
+    onEvent({ action: "die" }); // rerun owed
+    pressure.cpu = true;
+    releaseSweep!({ serverId: "srv_1", failed: [] }); // sweep #1 settles INTO saturation
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sweep).toHaveBeenCalledTimes(1); // rerun deferred before starting
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(sweep).toHaveBeenCalledTimes(1); // still retained inside the retry window
+    pressure.cpu = false;
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(sweep).toHaveBeenCalledTimes(2); // the owed rerun finally runs — fresh
+    expect(sweep).toHaveBeenLastCalledWith("srv_1", "org_1", { fresh: true });
+  });
+
+  it("a drained watcher's in-flight sweep schedules no rerun (a stale instance never schedules work)", async () => {
+    // Disable/forget (or a fence) mid-flight: the in-flight sweep self-gates
+    // on enabled discovery; its completion must not resurrect work for a
+    // drained key — and never for a re-armed replacement (stale org id).
+    enable("srv_1");
+    let releaseSweep: ((value: { serverId: string; failed: Array<"scan" | "reconcile" | "repair"> }) => void) | undefined;
+    const gated = new Promise<{ serverId: string; failed: Array<"scan" | "reconcile" | "repair"> }>((resolve) => {
+      releaseSweep = resolve;
+    });
+    sweep.mockImplementationOnce(() => gated);
+    await renewDiscoveryWatchers(["srv_1"]);
+    const [onEvent] = runtimeFixtures.get("srv_1")!.events;
+    await vi.advanceTimersByTimeAsync(2_000); // sweep #1 in flight
+    onEvent({ action: "die" }); // rerun owed
+    stopDiscoveryWatchers(); // drained mid-flight
+    releaseSweep!({ serverId: "srv_1", failed: [] });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(sweep).toHaveBeenCalledTimes(1); // the owed rerun died with the watcher
+  });
+
   it("arming after a reconnect triggers one fresh sweep too (the stream missed transitions)", async () => {
     const fixture = enable("srv_1");
     await renewDiscoveryWatchers(["srv_1"]);
@@ -250,6 +360,37 @@ describe("renewDiscoveryWatchers", () => {
     const fixture = enable("srv_1");
     await renewDiscoveryWatchers(["srv_1"]);
     await renewDiscoveryWatchers([]); // discovery disabled meanwhile
+    expect(discoveryWatcherCount()).toBe(0);
+    expect(fixture.cleanups[0]).toHaveBeenCalledOnce();
+  });
+
+  it("a renew-only renewal never arms (a pressure-skipped tick sets up no runtime)", async () => {
+    const fixture = enable("srv_1");
+    await renewDiscoveryWatchers(["srv_1"], { renewOnly: true });
+    expect(fixture.runtime.watchContainerEvents).not.toHaveBeenCalled();
+    expect(discoveryWatcherCount()).toBe(0);
+  });
+
+  it("a renew-only renewal keeps a live lease alive past its expiry (skipped sweeps cannot cascade into reconnects)", async () => {
+    // The reconnect-churn regression: if pressure-skipped ticks skipped the
+    // lease renewal too, ~3 skipped minutes would expire every subscription
+    // (lease 150s vs the 60s tick) — dropping each stream and reconnecting,
+    // with a fresh sweep per re-arm, exactly as pressure cleared.
+    const fixture = enable("srv_1");
+    await renewDiscoveryWatchers(["srv_1"]); // armed on a clean tick
+    await vi.advanceTimersByTimeAsync(100_000); // the subscription ages toward its ~155s expiry
+    pressure.cpu = true;
+    await renewDiscoveryWatchers(["srv_1"], { renewOnly: true }); // the skipped tick renews in-memory
+    expect(fixture.runtime.watchContainerEvents).toHaveBeenCalledOnce(); // no re-arm
+    await vi.advanceTimersByTimeAsync(60_000); // t≈160s: past the ORIGINAL deadline
+    expect(discoveryWatcherCount()).toBe(1); // the renewal extended the lease — still connected
+    expect(fixture.cleanups[0]).not.toHaveBeenCalled();
+  });
+
+  it("a renew-only renewal still drains a server that left the enabled set (disable cancels under pressure too)", async () => {
+    const fixture = enable("srv_1");
+    await renewDiscoveryWatchers(["srv_1"]);
+    await renewDiscoveryWatchers([], { renewOnly: true }); // disabled during a pressure skip
     expect(discoveryWatcherCount()).toBe(0);
     expect(fixture.cleanups[0]).toHaveBeenCalledOnce();
   });
