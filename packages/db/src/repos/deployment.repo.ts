@@ -660,6 +660,86 @@ export function createDeploymentRepo(db: Database, encryption: ConfigurationEncr
     },
 
     /**
+     * Per-project analytics stats in TWO aggregate queries instead of loading
+     * every deployment row into JS. The old read paginated up to 10k full rows
+     * (all columns, JSON meta decoded per row) and then re-filtered that array
+     * once per day — ~30 passes × 10k rows with two Date allocations per row per
+     * day inside the predicate. Polled every 60s by an open project's monitoring
+     * tab, it showed up as a recurring CPU spike on the API container.
+     *
+     * Totals stay ALL-TIME (not window-scoped) and `failed` counts ONLY the
+     * `failed` status — deliberately NOT summarizeDeploymentHistory's broader
+     * failed facet (which adds action_required/partial_failure/rejected) — to
+     * preserve exactly what GET /api/analytics/deployments has always returned.
+     * Day bucketing reuses listHistory's to_char UTC-date expression.
+     */
+    async statsForProject(projectId: string, days = 30): Promise<{
+      total: number;
+      success: number;
+      failed: number;
+      avgBuildDurationMs: number;
+      dailyCounts: { date: string; total: number; success: number; failed: number }[];
+    }> {
+      const now = new Date();
+      const since = new Date(now);
+      since.setUTCHours(0, 0, 0, 0);
+      since.setUTCDate(since.getUTCDate() - days + 1);
+
+      const measuredBuild = sql`${deployment.status} = 'ready' and ${deployment.buildDurationMs} > 0`;
+      const [totals] = await db
+        .select({
+          total: sql<number>`count(*)::int`,
+          success: sql<number>`count(*) filter (where ${deployment.status} in ('ready', 'no_changes'))::int`,
+          failed: sql<number>`count(*) filter (where ${deployment.status} = 'failed')::int`,
+          buildMs: sql<number>`coalesce(sum(${deployment.buildDurationMs}) filter (where ${measuredBuild}), 0)::bigint`,
+          builds: sql<number>`count(*) filter (where ${measuredBuild})::int`,
+        })
+        .from(deployment)
+        .where(eq(deployment.projectId, projectId));
+
+      const date = sql<string>`to_char(${deployment.createdAt}, 'YYYY-MM-DD')`;
+      const buckets = await db
+        .select({
+          date,
+          status: deployment.status,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(deployment)
+        .where(and(eq(deployment.projectId, projectId), gte(deployment.createdAt, since)))
+        .groupBy(date, deployment.status);
+
+      // Walk the full window so days without deployments still render as zeros.
+      // Daily `success` counts ONLY `ready` (the old read's exact semantics);
+      // `no_changes` joins the success column only in the all-time totals.
+      const byDay = new Map<string, { total: number; success: number; failed: number }>();
+      for (const b of buckets) {
+        const day = byDay.get(b.date) ?? { total: 0, success: 0, failed: 0 };
+        day.total += Number(b.count);
+        if (b.status === "ready") day.success += Number(b.count);
+        if (b.status === "failed") day.failed += Number(b.count);
+        byDay.set(b.date, day);
+      }
+      const dailyCounts: { date: string; total: number; success: number; failed: number }[] = [];
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date(now);
+        d.setUTCDate(d.getUTCDate() - i);
+        const dateStr = d.toISOString().slice(0, 10);
+        const day = byDay.get(dateStr) ?? { total: 0, success: 0, failed: 0 };
+        dailyCounts.push({ date: dateStr, ...day });
+      }
+
+      const buildMs = Number(totals?.buildMs ?? 0);
+      const builds = Number(totals?.builds ?? 0);
+      return {
+        total: Number(totals?.total ?? 0),
+        success: Number(totals?.success ?? 0),
+        failed: Number(totals?.failed ?? 0),
+        avgBuildDurationMs: builds > 0 ? Math.round(buildMs / builds) : 0,
+        dailyCounts,
+      };
+    },
+
+    /**
      * Insert a deployment only while its project is live and not being deleted.
      *
      * The project row lock is the work-start/deletion barrier: it serializes this

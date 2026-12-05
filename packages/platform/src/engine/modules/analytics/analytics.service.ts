@@ -552,57 +552,16 @@ export async function getDeploymentStats(
     throw new NotFoundError("Project", projectId);
   }
 
-  // Fetch all deployments for counting
-  const { rows: deployments } = await repos.deployment.listByProject(projectId, {
-    page: 1,
-    perPage: 10_000, // Get all for stats
-  });
-
-  const total = deployments.length;
-  // `no_changes` counts as success: nothing failed, and the release it declined to
-  // replace is still live. Left out, every unchanged redeploy would lower the rate
-  // AND land in the `pending` residue below, which is `total - success - failed`.
-  const success = deployments.filter(
-    (d) => d.status === "ready" || d.status === "no_changes",
-  ).length;
-  const failed = deployments.filter((d) => d.status === "failed").length;
-
-  // Average build duration of successful deployments
-  const successDeps = deployments.filter((d) => d.status === "ready" && d.buildDurationMs);
-  const avgBuild =
-    successDeps.length > 0
-      ? Math.round(
-          successDeps.reduce((sum, d) => sum + (d.buildDurationMs ?? 0), 0) / successDeps.length,
-        )
-      : 0;
-
-  // Daily counts for the last N days
-  const now = new Date();
-  const dailyCounts: DeploymentStats["dailyCounts"] = [];
-  for (let i = days - 1; i >= 0; i--) {
-    const date = new Date(now);
-    date.setDate(date.getDate() - i);
-    const dateStr = date.toISOString().split("T")[0]!;
-
-    const dayDeps = deployments.filter((d) => {
-      const depDate = new Date(d.createdAt).toISOString().split("T")[0];
-      return depDate === dateStr;
-    });
-
-    dailyCounts.push({
-      date: dateStr,
-      total: dayDeps.length,
-      success: dayDeps.filter((d) => d.status === "ready").length,
-      failed: dayDeps.filter((d) => d.status === "failed").length,
-    });
-  }
-
+  // Aggregated in SQL (repos.deployment.statsForProject) — the same counts the
+  // old in-JS reduction produced, without loading every deployment row into the
+  // event loop on each 60s poll.
+  const stats = await repos.deployment.statsForProject(projectId, days);
   return {
-    totalDeployments: total,
-    successfulDeployments: success,
-    failedDeployments: failed,
-    avgBuildDurationMs: avgBuild,
-    dailyCounts,
+    totalDeployments: stats.total,
+    successfulDeployments: stats.success,
+    failedDeployments: stats.failed,
+    avgBuildDurationMs: stats.avgBuildDurationMs,
+    dailyCounts: stats.dailyCounts,
   };
 }
 
