@@ -4,6 +4,34 @@ All notable changes to OpenShip. Versions follow [semver](https://semver.org);
 the in-app updater surfaces critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
+## 1.0.2-fork.4
+
+Fork release on top of 1.0.2-fork.3: the dashboard API's recurring CPU spike
+is gone — `GET /api/analytics/deployments` now aggregates in SQL instead of
+reducing up to 10k deployment rows in JS on every poll.
+
+### Performance
+
+- **Deployment stats aggregate in SQL** (`deployment.statsForProject`): the
+  analytics `deploymentStats` read paginated up to 10,000 full deployment
+  rows (every column, JSON meta decoded per row) and re-filtered the array
+  once per chart day — ~30 passes × 10k rows with two Date allocations per
+  row per day inside the predicate. An open project's monitoring tab polls
+  this every 60s, so it landed as a recurring CPU spike on the API container.
+  Two small queries now do the same work: one all-time totals row (`count` +
+  `FILTER` for success/failed/measured builds) and one `GROUP BY` UTC-date ×
+  status for the window.
+- **Output semantics preserved exactly**: all-time totals (not window-scoped),
+  `failed` counts ONLY the `failed` status, `no_changes` counts toward
+  all-time success but NOT the daily success column, average build duration
+  covers ready builds with a measured duration only, days without
+  deployments render as explicit zero buckets. Pinned by
+  `deployment-stats.repo.test.ts` (PGlite parity tests).
+
+### Upgrade notes
+
+- **API image only** (dashboard, edge and CLI unchanged). No migration.
+
 ## 1.0.2-fork.3
 
 Fork release on top of 1.0.2-fork.2: patch-discovery scheduling closes its
