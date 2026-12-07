@@ -4,6 +4,31 @@ All notable changes to OpenShip. Versions follow [semver](https://semver.org);
 the in-app updater surfaces critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
+## 1.0.2-fork.5
+
+Fix routing transaction context retention on Node 22. Each short-lived Nginx
+provider previously enabled its own AsyncLocalStorage instance without disabling
+it, retaining context stores and increasing the propagation cost of later async
+work. Providers now share one store with isolated per-provider transaction maps;
+completed transactions still invalidate and clear their file caches.
+
+### Validation
+
+- Isolated reproduction on deployed Node 22.23.4: 500 transactions retained 500
+  stores before the fix and zero additional stores after it. The comparison uses
+  an in-memory module overlay in a separate process; it never attaches a debugger
+  to the running API or edits installed application files.
+- 355 routing tests pass, including same-provider concurrency/rollback and nested
+  operations on independent providers. Adapter typecheck and fork patch guard pass.
+- Production CPU/RSS trends still require observation after deployment; the
+  reproduction does not establish that this explains every observed spike.
+
+### Upgrade notes
+
+- Deploy the API image to apply this fix. No database migration or configuration
+  change is required. Existing retained contexts are cleared by replacing the API
+  process during the deployment.
+
 ## 1.0.2-fork.4
 
 Fork release on top of 1.0.2-fork.3: the dashboard API's recurring CPU spike
