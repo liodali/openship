@@ -3557,25 +3557,40 @@ async function deployComposeServicesCore(
           // Retirement is deferred until project-level/composite routes and
           // stack verification have also finished, beyond this service pipeline.
           deactivate: containerId => plan ? Promise.resolve() : runtime.destroy(containerId),
-          healthCheck: plan ? async (containerId) => {
-            const probe = resolveReadinessGate((svc.advanced as ComposeAdvanced | null)?.readiness ?? project.readiness).probe;
-            const verdict = await probeDeployedReadiness({ runtime, containerId,
-              primaryPort: serviceRuntimeConfig.publicPort!, probe,
-              targetExecutor: opts?.executor ?? null,
-              log: (message, level) => logger.log(message, level, { serviceName: svc.name }),
-              subject: `"${svc.name}"`,
-            });
-            if (verdict.failure || verdict.skipped) throw new Error(verdict.failure ?? verdict.skipped);
-            const sample = await runtime.sampleStability?.(containerId);
-            if (!sample || sample.state !== "running" || sample.restartCount !== 0 || sample.oomKilled ||
-              sample.health === "starting" || sample.health === "unhealthy") {
-              throw new Error(`The replacement for "${svc.name}" did not pass startup verification.`);
+          // The readiness gate applies to ANY service with an active gate —
+          // exposed or not. Unexposed services are probed at their bridge IP
+          // (resolveReadinessTarget owns published-vs-bridge addressing), so a
+          // backend with no route must still answer before this deploy may be
+          // called ready. No gate ⇒ no probe, exactly as before.
+          healthCheck: async (containerId) => {
+            const gate = resolveReadinessGate((svc.advanced as ComposeAdvanced | null)?.readiness ?? project.readiness);
+            if (gate.active) {
+              const verdict = await probeDeployedReadiness({ runtime, containerId,
+                primaryPort: serviceRuntimeConfig.publicPort ?? resolveServicePort(svc, 80), probe: gate.probe,
+                targetExecutor: opts?.executor ?? null,
+                log: (message, level) => logger.log(message, level, { serviceName: svc.name }),
+                subject: `"${svc.name}"`,
+              });
+              if (verdict.failure) throw new Error(verdict.failure);
+              if (verdict.skipped) {
+                // Couldn't ASK (no probe tool on the target, channel down) — not a
+                // verdict on the workload, so the deploy stays live but the skip
+                // is never silent.
+                logger.log(`Readiness probe skipped: ${verdict.skipped}`, "warn", { serviceName: svc.name });
+              }
+              const sample = await runtime.sampleStability?.(containerId);
+              if (!sample || sample.state !== "running" || sample.restartCount !== 0 || sample.oomKilled ||
+                sample.health === "starting" || sample.health === "unhealthy") {
+                throw new Error(`The replacement for "${svc.name}" did not pass startup verification.`);
+              }
             }
             throwIfDeploymentCancelled(opts?.signal);
-            const published = await plan.publish(containerId);
-            if (serviceResult) serviceResult.ip = published.ip;
-            cutover.pending!.published = true;
-          } : undefined,
+            if (plan) {
+              const published = await plan.publish(containerId);
+              if (serviceResult) serviceResult.ip = published.ip;
+              cutover.pending!.published = true;
+            }
+          },
           resolveTargetUrl:
             proxyRoutes.length > 0
               ? async (containerId, port) => {
