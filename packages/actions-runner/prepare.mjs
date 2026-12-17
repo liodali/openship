@@ -263,6 +263,10 @@ func ExecutionResourcePrefix(id string) string { sum := sha256.Sum256([]byte(id)
     readFileSync(join(directory, "go.mod"), "utf8") +
       `\nreplace github.com/nektos/act => ${JSON.stringify(patched)}\n`,
   );
+  // -modfile without its paired .sum file makes Go treat every checksum as
+  // missing ("missing go.sum entry … to add: go get …") on cold cache mounts.
+  // Carry the repo's pinned sums over so verification works offline-cache-cold.
+  writeFileSync(join(output, "runner.sum"), readFileSync(join(directory, "go.sum"), "utf8"));
   cpSync(join(directory, "go.sum"), join(output, "runner.sum"));
   return modfile;
 }
