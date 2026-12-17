@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "paths": {
+      "@repo/sdk/client": ["../packages/sdk/src/client.ts"],
+      "@repo/sdk": ["../packages/sdk/src/index.ts"]
+    }
+  },
+  "include": ["opentofu-phase1-validate.ts"]
+}
