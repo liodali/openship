@@ -644,6 +644,19 @@ const TABLES: ReadonlyArray<TableSpec> = [
     hasOrganizationId: false,
   },
   {
+    // OpenTofu remote state: the receipt of what was created for the project,
+    // so it travels with the project on transfers and exports like the
+    // resources it describes.
+    sqlName: "tofu_state",
+    table: schema.tofuState,
+    scopes: [
+      { in: "instance", via: "all-rows" },
+      { in: "organization", via: "fk", column: "projectId" },
+      { in: "project", via: "fk", column: "projectId" },
+    ],
+    hasOrganizationId: false,
+  },
+  {
     sqlName: "service_deployment",
     table: schema.serviceDeployment,
     scopes: [
