@@ -113,23 +113,51 @@ export async function probeDeployedReadiness(args: {
   } catch (error) {
     observeCaughtError(error, "platform/engine/modules/deployments/readiness-probe");
     // Reaching the machine that should dial is itself a "couldn't ask", not a verdict on
-    // the workload — so it warns instead of failing the deploy.
+    // the workload — so it warns instead of failing the deploy. Before settling for the
+    // warning, ask the workload from inside its own container: its loopback exists even
+    // when the host has no route to it. A real inside verdict (green or dead) wins;
+    // only a second "couldn't run" leaves the warning in place.
+    const inside = await probeFromInsideContainer({
+      runtime,
+      containerId,
+      port,
+      path: probe.path,
+      timeoutMs: probe.timeoutMs,
+      intervalMs: probe.intervalMs,
+      log,
+      subject,
+    });
+    if (!inside.skipped) return inside;
     return {
       failure: null,
       skipped:
         `could not probe ${target} from the deployment host: ${safeErrorMessage(error)}. ` +
-        `Check the host-control channel.`,
+        `Check the host-control channel. ${inside.skipped}`,
     };
   }
 
   if (result.unverifiable) {
+    // Same rule as the channel-failure path: a "couldn't ask" from the host
+    // gets one more chance from inside the container before warning.
+    const inside = await probeFromInsideContainer({
+      runtime,
+      containerId,
+      port,
+      path: probe.path,
+      timeoutMs: probe.timeoutMs,
+      intervalMs: probe.intervalMs,
+      log,
+      subject,
+    });
+    if (!inside.skipped) return inside;
     return {
       failure: null,
       skipped:
         `${result.unverifiable}. ` +
         (result.via === "exec"
           ? "Check the deployment host's control connection and `curl` installation, then redeploy."
-          : "Check the deployment host's connection, then redeploy to have this checked."),
+          : "Check the deployment host's connection, then redeploy to have this checked.") +
+        ` ${inside.skipped}`,
     };
   }
 
