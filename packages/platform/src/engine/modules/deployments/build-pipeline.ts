@@ -187,6 +187,7 @@ import {
   shouldUseProjectServicePipeline,
 } from "./compose/index";
 import { listProjectComposeServices, primaryAppWithInfrastructure } from "./compose/project-services";
+import { composeReplayScope } from "./compose-replay";
 import { serviceKind, type DeployableService } from "../../lib/deployable-service";
 import { resolveProjectRouteState } from "../domains/project-route.service";
 import { type DeploymentConfigSnapshot } from "./build.service";
@@ -1357,9 +1358,27 @@ async function executeBuildAndDeploy(
         // since; on any deploy the delete cascades `service_deployment` and so
         // empties the input deployComposeServices reaps de-listed containers
         // from. Removal belongs to the explicit reconcile path.
-        await repos.service.syncFromCompose(project.id, composeOnly, {
-          removeMissing: false,
-        });
+        //
+        // Replay ONLY the rows this deployment deploys. The snapshot froze every
+        // compose row of the project at admission; replaying a sibling's row
+        // would silently overwrite whatever was saved to it after admission —
+        // the edit that sibling's own rollout made, replayed from its own
+        // correctly scoped snapshot. A forceAll deploy or one that named no
+        // subset is a deliberate whole-project write and replays everything.
+        const replayTargets = !dep.forceAll ? snapshot.targetServiceIds : undefined;
+        const replay =
+          replayTargets?.length
+            ? composeReplayScope(
+                composeOnly,
+                replayTargets,
+                await repos.service.listByProject(project.id, { includeArchived: true }),
+              )
+            : composeOnly;
+        if (replay.length) {
+          await repos.service.syncFromCompose(project.id, replay, {
+            removeMissing: false,
+          });
+        }
       }
 
       // Clone-on-server for compose: open one repo-pinned relay for the whole
