@@ -1744,6 +1744,13 @@
       "when": 1795237219000,
       "tag": "0248_discovery_tls_issuance_credential",
       "breakpoints": true
+    },
+    {
+      "idx": 249,
+      "version": "7",
+      "when": 1798055479027,
+      "tag": "0249_tofu_state",
+      "breakpoints": true
     }
   ]
 }

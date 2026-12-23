@@ -20,6 +20,7 @@ export const PROJECT_TRANSFER_TABLES = new Set([
   "domain",
   "service",
   "service_deployment",
+  "tofu_state",
   "incoming_webhook",
   "route_rule",
   "route_protection",
