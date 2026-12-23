@@ -56,7 +56,9 @@ declare module "hono" {
 
 function hasBearerHeader(c: Context): boolean {
   const raw = c.req.header("authorization") ?? c.req.header("Authorization");
-  return typeof raw === "string" && /^bearer\s+/i.test(raw);
+  // Basic counts too: OpenTofu's http state backend authenticates with HTTP
+  // Basic whose password is the token (see lib/bearer.ts).
+  return typeof raw === "string" && /^(bearer|basic)\s+/i.test(raw);
 }
 
 const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
