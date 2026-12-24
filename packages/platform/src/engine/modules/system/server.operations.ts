@@ -36,7 +36,7 @@ import { serverNetworkSettings } from "./server-network-settings.operations";
 import { serverSwarmResources } from "./server-swarm.operations";
 import { serverManagedControls } from "./server-managed.operations";
 import { hostControlDisabled } from "@repo/adapters";
-import { AppError, normalizeSshTransport, safeErrorMessage, type HostCapacity } from "@repo/core";
+import { AppError, normalizeSshConnectionNetwork, normalizeSshTransport, safeErrorMessage, type HostCapacity } from "@repo/core";
 import { invalidateOpenRestyPaths } from "../../lib/openresty-paths";
 import { getHostCapacity, invalidateHostCapacity } from "../../lib/host-capacity";
 import { sshManager } from "../../lib/ssh-manager";
@@ -309,6 +309,7 @@ async function createConnectedServer(ctx: ExecutionContext, body: SshServerInput
     sshKeyPassphrase: encryptSecretField(body.sshKeyPassphrase),
     sshJumpHost: body.sshJumpHost?.trim() || null,
     sshTransport: normalizeSshTransport(body.sshTransport),
+    connectionNetwork: normalizeSshConnectionNetwork(body.connectionNetwork),
     sshArgs: body.sshArgs?.trim() || null,
   };
   const mailInstallerBinding = body.sshHostFingerprint && dedicatedMailInstallerBinding(ctx, registration);
@@ -336,6 +337,7 @@ async function createConnectedServer(ctx: ExecutionContext, body: SshServerInput
       sshAuthMethod: server.sshAuthMethod,
       sshJumpHost: server.sshJumpHost,
       sshTransport: server.sshTransport,
+      connectionNetwork: server.connectionNetwork ?? "default",
       ...(mailInstallerBinding && { dedicatedMailEnrolled: true }),
     },
   });
@@ -360,6 +362,7 @@ const LOCAL_ROW_READONLY_FIELDS = [
   "sshKeyPassphrase",
   "sshJumpHost",
   "sshTransport",
+  "connectionNetwork",
   "sshArgs",
 ] as const;
 
@@ -473,6 +476,8 @@ async function updateServer(ctx: ExecutionContext, id: string, body: UpdateServe
   if (body.sshJumpHost !== undefined) patch.sshJumpHost = body.sshJumpHost?.trim() || null;
   if (body.sshTransport !== undefined)
     patch.sshTransport = normalizeSshTransport(body.sshTransport);
+  if (body.connectionNetwork !== undefined)
+    patch.connectionNetwork = normalizeSshConnectionNetwork(body.connectionNetwork);
   if (body.sshArgs !== undefined) patch.sshArgs = body.sshArgs?.trim() || null;
   // Manual GPU mark. Deliberately not a "connection" field (it is allowed on the local row too).
   if (body.gpuOverride !== undefined) patch.gpuOverride = body.gpuOverride;
@@ -513,6 +518,7 @@ async function updateServer(ctx: ExecutionContext, id: string, body: UpdateServe
   if (body.sshKeyPath !== undefined) auditAfter.sshKeyPath = updated?.sshKeyPath ?? null;
   if (body.sshJumpHost !== undefined) auditAfter.sshJumpHost = updated?.sshJumpHost ?? null;
   if (body.sshTransport !== undefined) auditAfter.sshTransport = updated?.sshTransport ?? "direct";
+  if (body.connectionNetwork !== undefined) auditAfter.connectionNetwork = updated?.connectionNetwork ?? "default";
   if (body.sshArgs !== undefined) auditAfter.sshArgs = updated?.sshArgs ?? null;
   // Sentinels for credential rotation (no values).
   if (body.sshPassword !== undefined) auditAfter.sshPasswordChanged = true;

@@ -33,9 +33,9 @@ describe("updateServer — every ssh* field it accepts is refused on the local r
     return new Set([...block![1].matchAll(/"(\w+)"/g)].map((m) => m[1]));
   })();
 
-  /** Every ssh* field the patch builder actually writes. */
+  /** Every ssh* (or connection-network) field the patch builder actually writes. */
   const handled = new Set(
-    [...SRC.matchAll(/if \(body\.(ssh\w+) !== undefined\)/g)].map((m) => m[1]),
+    [...SRC.matchAll(/if \(body\.(ssh\w+|connectionNetwork) !== undefined\)/g)].map((m) => m[1]),
   );
 
   it("finds the fields at all, so a rewrite can't make this vacuously pass", () => {
