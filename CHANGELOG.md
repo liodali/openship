@@ -1,386 +1,373 @@
 # Changelog
 
-All notable changes to OpenShip. Versions follow [semver](https://semver.org);
-the in-app updater surfaces critical advisories from `release-advisories.json`.
+All notable changes to OpenShip. Versions follow [semver](https://semver.org).
+The in-app updater shows recommended and critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
-## 1.0.2-fork.5
+## 2.1.2
 
-Fix routing transaction context retention on Node 22. Each short-lived Nginx
-provider previously enabled its own AsyncLocalStorage instance without disabling
-it, retaining context stores and increasing the propagation cost of later async
-work. Providers now share one store with isolated per-provider transaction maps;
-completed transactions still invalidate and clear their file caches.
+### Backups and restores
 
-### Validation
+- Volume restores check the physical store again before writing. If a mount
+  disappeared or its name is ambiguous, OpenShip stops and asks you to
+  review it. Backup policies also check that they still point to the selected
+  store before capture.
+- Folder replacement checks the downloaded archive before clearing files.
+  If you change which folders to replace after reviewing a restore, prepare
+  it again. A failed clear now stops extraction.
+- Redis and Valkey backups and restores check that the server uses
+  `/data/dump.rdb`. Restores verify the staged download before replacing
+  the snapshot and restore the previous save schedule if staging fails.
+- MariaDB backups recognize `MARIADB_*` settings. MySQL and MariaDB use the
+  available dump and restore tools without retrying a failed SQL import.
+- The CLI follows every run in a backup batch and reports failures. It also
+  rejects malformed `--retain-count` and `--retain-days` values.
 
-- Isolated reproduction on deployed Node 22.23.4: 500 transactions retained 500
-  stores before the fix and zero additional stores after it. The comparison uses
-  an in-memory module overlay in a separate process; it never attaches a debugger
-  to the running API or edits installed application files.
-- 355 routing tests pass, including same-provider concurrency/rollback and nested
-  operations on independent providers. Adapter typecheck and fork patch guard pass.
-- Production CPU/RSS trends still require observation after deployment; the
-  reproduction does not establish that this explains every observed spike.
+### Deployments and migrations
 
-### Upgrade notes
+- Compose builds resolve relative paths from the declared Compose file.
+  Service sync preserves health checks and startup conditions, and short
+  `depends_on` lists support environment variables. Strict deployments skip
+  image lookups for services outside the selection.
+- Rollbacks reuse available images. When a rebuild needs Git, OpenShip checks
+  repository access and requires the original commit. A missing commit now
+  stops the rollback before it can build a newer revision.
+- Docker stops allow time for the configured shutdown period. Cloud checks
+  ownership and stops the exact container it inspected. OpenShip retries
+  temporary inspection failures and tries to undo partial project starts
+  and stops.
+- Migrations preserve multiple cloned volumes on a service, reject
+  overlapping destinations and compare file contents during direct transfers.
+  Streamed Docker volume replacements wait for the source export to succeed.
 
-- Deploy the API image to apply this fix. No database migration or configuration
-  change is required. Existing retained contexts are cleared by replacing the API
-  process during the deployment.
+### Actions and CLI
 
-## 1.0.2-fork.4
+- GitHub runners can pick up jobs while workflow history syncs. The assignment
+  timeout starts when the worker starts. OpenShip checks the five-minute
+  minimum between scheduled runs across hours and dates.
+- Stored build logs honor `--tail`. Following a failed domain verification or
+  routing retry now returns a nonzero exit code.
+- Setup skips invalid API and dashboard ports. Bare-service dry runs show the
+  selected ports, and SSH checks honor a successful remote sudo check.
+  `openship.json` rejects fractions in integer fields and still allows
+  fractional CPU cores.
 
-Fork release on top of 1.0.2-fork.3: the dashboard API's recurring CPU spike
-is gone — `GET /api/analytics/deployments` now aggregates in SQL instead of
-reducing up to 10k deployment rows in JS on every poll.
+### Mail and Webmail
 
-### Performance
+- In **Settings → AI & agents**, mailbox owners can grant Assistant and MCP
+  connections individual permissions, including sending without approval.
+  Existing permissions stay unchanged.
+- In **Settings → Notifications**, connect Telegram, Slack or Discord, or
+  sync mailbox activity to HubSpot. Dedicated and standalone Webmail also
+  support HTTPS webhooks with optional signing.
+- Mail setup uses the same DNS review as project domains. The Sending tab
+  groups settings by domain. New Webmail installs use the latest stable
+  image. Existing installs keep their configured image.
 
-- **Deployment stats aggregate in SQL** (`deployment.statsForProject`): the
-  analytics `deploymentStats` read paginated up to 10,000 full deployment
-  rows (every column, JSON meta decoded per row) and re-filtered the array
-  once per chart day — ~30 passes × 10k rows with two Date allocations per
-  row per day inside the predicate. An open project's monitoring tab polls
-  this every 60s, so it landed as a recurring CPU spike on the API container.
-  Two small queries now do the same work: one all-time totals row (`count` +
-  `FILTER` for success/failed/measured builds) and one `GROUP BY` UTC-date ×
-  status for the window.
-- **Output semantics preserved exactly**: all-time totals (not window-scoped),
-  `failed` counts ONLY the `failed` status, `no_changes` counts toward
-  all-time success but NOT the daily success column, average build duration
-  covers ready builds with a measured duration only, days without
-  deployments render as explicit zero buckets. Pinned by
-  `deployment-stats.repo.test.ts` (PGlite parity tests).
+### Cloud and website
 
-### Upgrade notes
+- Referral links default to all eligible plans. Retrying an unchanged
+  request reuses the original request ID.
+- Metered VM usage no longer triggers a subscription check on every debit.
+  OpenShip also reduces repeated access alerts.
+- The website adds a cloud provider guide, app templates and mail plan
+  comparisons. Website analytics now use BytesMap. Backend reporting
+  requires explicit enablement on OpenShip Cloud and stays off on Desktop
+  and self-hosted installations.
+- Compare platforms side by side and explore ten Cloud guides and 30
+  illustrated blog posts. Pricing shows project limits and uptime guarantees
+  for each plan. The support page offers email and dashboard requests.
+- The API reference removes the retired `POST /api/cloud/telemetry` route.
 
-- **API image only** (dashboard, edge and CLI unchanged). No migration.
+## 2.1.1
 
-## 1.0.2-fork.3
+### Self-hosted updates
 
-Fork release on top of 1.0.2-fork.2: patch-discovery scheduling closes its
-remaining pressure gaps — event-triggered sweeps respect the CPU gauge,
-pressure-skipped ticks keep watcher leases alive, and the event→sweep backlog
-is bounded.
+- On Linux, `openship update` now keeps running if the terminal disconnects
+  while Docker Compose replaces the API. When upgrading from an older CLI,
+  use a separate SSH session and run `openship status` afterward.
+- If an image pull fails, OpenShip restores the previous configuration. If
+  replacement services fail their readiness checks, OpenShip tries to restore
+  the previous API, dashboard and edge images from the local Docker cache.
+  The control plane may be briefly unavailable during replacement.
+- With the new CLI, run `openship update --recover` to retry an interrupted
+  rollback or repair a replacement left behind by an older updater. Recovery
+  works offline and leaves data volumes in place. Back up before upgrading
+  because recovery cannot undo database migrations.
 
-### Performance / stability
+### Dashboard and CLI
 
-- **Event sweeps respect CPU pressure** (`discovery-watch.ts`): a container
-  event burst firing into a saturated box used to launch a full fresh scan
-  (docker lists + SSH vhost reads + cert probes) regardless of load — only the
-  recurring cron tick consulted the gauge. The debounce now defers under
-  saturation, re-arming every 15s and RETAINING the pending sweep until the
-  gauge clears; the event that requested convergence is never dropped.
-- **Skipped ticks no longer cascade into watcher reconnects**: the cron body's
-  pressure skip dropped the watcher-lease renewal too, so ~3 skipped minutes
-  (lease 150s vs the 60s tick) expired every container-event subscription —
-  dropping each stream and reconnecting, with a fresh sweep per re-arm, as
-  pressure cleared. Skipped ticks now renew leases RENEW-ONLY (in-memory; no
-  runtime setup); arming new subscriptions waits for a clean tick.
-- **Bounded sweep backlog** (one in-flight sweep + one owed rerun per server):
-  a burst landing during an in-flight sweep used to enqueue another full sweep
-  behind the per-server queue — serialization prevents overlap, not growth.
-  Mid-flight events now coalesce into a single rerun, rechecking pressure when
-  the in-flight sweep settles; a drained watcher schedules nothing.
+- The dashboard keeps your current URL when it temporarily cannot verify
+  your session. The sign-in page also picks up the new login mode immediately
+  after you create the first administrator.
+- Running `curl -fsSL https://get.openship.io | sh` in an interactive terminal
+  now opens the CLI menu after installation. CI and unattended installs still
+  exit automatically. To install only, run
+  `curl -fsSL https://get.openship.io | OPENSHIP_NO_LAUNCH=1 sh`.
 
-### Upgrade notes
+[Upgrade and recovery guide](https://github.com/oblien/openship/blob/v2.1.1/apps/web/content/docs/guides/updating.mdx) · [#2051](https://github.com/oblien/openship/pull/2051)
 
-- **API image only** (dashboard, edge and CLI unchanged). No migration.
+## 2.1.0
 
-## 1.0.2-fork.2
+**Critical security update.** Update Desktop and self-hosted installations,
+especially those shared by several users. Review the build location and
+permissions below before your next deployment.
 
-Fork release on top of 1.0.2-fork.1: the Actions controller's GitHub workflow
-sync runs every 5 minutes after a success instead of every 30 seconds.
+### Deployment permissions
 
-### Performance / stability
+- Desktop now builds remote server projects on the selected server, even
+  with a saved local build preference. Check that the destination has the
+  tools and repository access your build needs. Self-hosted operators keep
+  their build preferences.
+- Reading or deploying from a folder on the controller requires instance
+  administrator access. This includes local Compose scans, queued builds
+  and redeployments from saved folders. For workspace-scoped automation,
+  upload the project files or use a Git repository.
+- Running commands directly on a host in bare mode requires an instance
+  administrator on self-hosted installations or an organization administrator
+  on managed Cloud. The checks also apply when a deployment is retried.
+  Native SDK integrations running bare builds need a trusted instance
+  administrator as well as the host execution policy. Existing identities
+  retain their roles. Docker builds keep their existing runtime permissions.
+- Rollbacks and restores triggered by rejecting a deployment now carry the
+  requesting user's permissions through the build, including token limits.
+- Linked Cloud requests now verify the selected resource in the connected
+  organization before acting for another member. Applying DNS changes through
+  a linked Cloud account requires an organization owner or administrator.
+  Members with read access can still preview the plan.
 
-- **GitHub workflow sync cadence** (`finishGitHubSync` success delay 30s to
-  5 minutes): with N enabled workflows the old delay meant N syncs per
-  half-minute, each a DB read + an installation-token mint + a GitHub API call
-  + per-run DB writes. A 24h check on fork.1 showed the API settling at a flat
-  ~25% CPU with memory swinging 788MB to 1.4GB and the CPU-pressure gate firing
-  652 times a day; a CPU profile pointed at this loop as the largest named
-  workload. Webhook deliveries already converge run state on change, so the
-  poll is only the recovery path. Failed syncs keep their 60s retry.
+### Cloudflare
 
-### Upgrade notes
+- Connect Cloudflare through OAuth, choose an authorized account and browse
+  Workers, storage, queues and domains. Choose read access to inspect resources
+  or deployment access to publish Workers. Existing API tokens still work.
+  Thanks to Mahmoud Salem for [#2047](https://github.com/oblien/openship/pull/2047).
 
-- **API image only** (dashboard, edge and CLI unchanged). No migration.
+### Dashboard
 
-## 1.0.2-fork.1
+- Export the full project topology as a PNG. Updated node colors, status
+  indicators and lighter connections improve readability in light and dark
+  themes. [#2049](https://github.com/oblien/openship/pull/2049)
+- Payment returns keep the billing page layout and workspace selection.
+  Retry a temporary connection failure or sign in again if your session
+  expired. [#2050](https://github.com/oblien/openship/pull/2050)
 
-Fork release on top of 1.0.2-fork.1 (fork base moves to upstream **v1.0.2** —
-the 1.0.1-fork.N line ended at fork.7): **upstream v1.0.2 merged** (340 commits —
-hosted/dedicated OpenShip Mail, provider-based Git connections with GitLab,
-project icons, edge controls and dashboard refresh, private BuildKit pulls,
-warm build-cache retention, env-value redaction in Dockerfiles/logs) on top
-of every fork feature.
+## 2.0.2
 
-### Upstream features added
+**Recommended update.** Self-hosted OpenShip can now deploy native Cloudflare
+Workers from Git. Choose a new Worker or connect an existing HTTP Worker after
+reviewing what will change. Thanks to Mahmoud Salem for [#2045](https://github.com/oblien/openship/pull/2045).
 
-- **OpenShip Mail**: shared MX discovery and webmail routing, hosted domain
-  setup unification, dedicated Webmail servers with mail-plan billing,
-  mail agents + assistant surfaces, delivery-failure visibility in Sent.
-- **Git**: provider-based connections (GitLab + switch), git provider
-  previews, webhook delivery scope.
-- **Platform**: project icon URL + cleanup, edge controls/deploy links,
-  Cloud Pages schema, private-registry failure explanations, BuildKit
-  probe fixes, warm build caches, environment values kept out of
-  Dockerfiles/logs.
+### Deploy from Git
 
-### Fork work carried through the merge
+- Open a repository with a Wrangler configuration, choose the Cloudflare
+  account and environment, and review the required resources. For
+  `cloudflare.config.ts`, an administrator can explicitly run a Docker preview.
+  It executes repository code with the build variables you supply.
+- Select D1 databases, Workers KV namespaces, R2 buckets and queues. Review
+  supported consumers, cron schedules and Durable Object declarations. Creating
+  storage during setup immediately creates it in Cloudflare and may incur charges.
+- Browse resources in **Providers**, check which project owns a Worker and
+  return to that project from the import screen.
 
-- podman/SELinux compose patches, fork publishing workflows, pinned action
-  SHAs, vhost generation 7 (unbranded 503), discovery/TLS stack, org-wide
-  domains inventory, SSH-identity-aware git-clone, and the fork.5/fork.7
-  event-loop + CPU-pressure backpressure. patch-guard: all eleven patches
-  intact.
-- **Migration journal rebuilt for the colliding numbering**: both sides had
-  shipped migrations numbered 0231+. Upstream trunk stays canonical
-  (0231-0241); the fork's discovery/TLS chain renumbered to 0242-0248 with
-  `when` re-stamps after upstream's never-applied migrations, so fresh and
-  populated databases both converge through the same journal (the migration
-  chain test suite — 13 scenarios incl. populated DBs at arbitrary cutoffs —
-  passes; the fork TLS SQL is idempotent throughout, and one bare
-  `ADD COLUMN` was hardened to `ADD COLUMN IF NOT EXISTS`).
-- The fork's content-identical copies of upstream's icon migrations
-  (fork 0238/0239 = upstream 0231/0232) were dropped in favor of the
-  upstream files.
+### Existing Workers
 
-### Upgrade notes
+- Use **Import existing project** to inspect a Worker without changing code,
+  domains or traffic. Choose **Connect an existing Worker** in a Git deployment
+  to replace its live code and configuration on the first approved deploy.
+- OpenShip checks the reviewed version, routes and bindings before reserving the
+  name and again before uploading. Credentials for the same Cloudflare account
+  share ownership checks within an organization.
+- Existing secret values stay in Cloudflare unless an administrator explicitly
+  transfers or removes them. A retry checks the live version and saved progress
+  before continuing. Deleting the OpenShip project preserves a linked Worker.
 
-- **API + dashboard + edge + CLI** all ship content changes this time. No
-  migration is required on boot: the api auto-applies the merged journal —
-  on the deployed fork database the upstream-only migrations apply
-  (idempotent, ordered), the fork's already-applied TLS migrations are
-  skipped by their `when` stamps.
-- Snapshot reconciliation before the next `drizzle-kit generate`: regenerate
-  the merged-state snapshot (upstream's meta snapshots supersede the fork
-  chain for indices where both sides wrote migrations).
-- Tests: platform 1050 passed / db 1157+ passed; tsc clean across
-  platform, db, core, contracts, adapters, api, cli, dashboard, web.
+See the [Cloudflare deployment guide](https://github.com/oblien/openship/blob/v2.0.2/docs/cloudflare-deployments.md)
+for permissions, supported configurations and recovery steps.
 
-## 1.0.1-fork.7
+## 2.0.1
 
-Fork release on top of 1.0.1-fork.6: every heavy background poller now backs
-off under process-CPU pressure — the fix for the fork.5 regression where the
-loop-lag gate never fired and the box returned to a metronome-stable ~55%
-CPU burn with heap swings.
+**Recommended update.** Bring existing AWS and Cloudflare applications into
+OpenShip, catch startup failures before switching traffic on your own servers,
+and send attachments from webmail and the mail API.
 
-### Performance / stability
+### Import existing applications
 
-- **CPU-pressure gauge** (`engine/lib/event-loop-pressure`): 1s
-  `process.cpuUsage()` deltas over a ~5s window; `isCpuSaturated()` fires
-  when most of the window exceeds 40% of one core. Measured on the busy
-  deployment: the loop stalls are moderate and frequent (p50 8ms, p90 102ms,
-  only ~4% ≥250ms), so the lag gauge's 250ms threshold never trips while CPU
-  stays pinned — process CPU is the signal that catches steady churn.
-- **Both signals (lag + CPU) gate every heavy recurring entry point**,
-  skipping the pass under pressure: the actions controller tick (now gates
-  pass *start*, not just the next wait), the ingress controller sweep, the
-  discovery sweep cron run (per-server docker lists, vhost reads, cert
-  probes), the health-watch sweep, and the notification runner tick.
-- Every skipped path is durable by design (leases, queues, incident
-  hysteresis) — deferral delays, never loses. The behavior self-balances:
-  background work runs while the box is idle, yields while the dashboard
-  consumes CPU, resumes when load drops.
-- The actions quiescence test stubs the gauge module: the gauges own
-  process-lifetime unref'd timers that are not controller timers.
+- Choose **New Project → Import existing project** to link Cloudflare Workers,
+  static assets, Pages sites and supported AWS deployments. Review the project
+  before importing. Code, secrets, DNS and traffic stay in your account.
+- Discover AWS applications across regions and review suggested relationships.
+  Select services from a shared ECS cluster and check their database, cache,
+  storage and load balancer connections in Topology. Supporting resources such
+  as certificates and DNS zones appear alongside the application.
+- Review changes to the original deployment separately. Supported actions include
+  scaling ECS services, switching Worker versions or Lambda aliases, rolling back
+  Pages and invalidating CloudFront caches. You can also start a private Compose
+  draft from selected ECS services.
+- Topology uses flatter cards, clearer labels and more space for connections.
 
-### Upgrade notes
+### Deployment and recovery
 
-- **API image** (dashboard/edge/CLI unchanged content-wise). No migration.
-- After updating, verify with `docker stats openship_api_1`: under a quiet
-  dashboard the CPU should sit well below the previous ~55% pin, rising only
-  in short bursts when background passes run; memory should plateau instead
-  of swinging gigabytes.
+- Self-hosted and remote Docker deployments now check startup stability before
+  publishing a release as ready. This catches containers that repeatedly restart.
+- Next.js monorepos launch the standalone server when the output directory
+  points to the standalone bundle.
+- Compose volume handling preserves combined options such as `ro,Z` and
+  `ro,nocopy` across deployment and backup discovery. AWS Compose accepts
+  supported combinations on named volumes.
+- Automatic PostgreSQL backups now recognize pgvector and Supabase PostgreSQL images.
+- GitHub auto-deploy verifies signed pings and checks that project domains can
+  reach the controller. For desktop deployments to a remote server, set
+  `OPENSHIP_PUBLIC_URL` to the controller's public HTTPS address or connect a
+  GitHub App with a reachable endpoint. Check recent webhook deliveries after updating.
 
-## 1.0.1-fork.6
+### Mail and Assistant
 
-Fork release on top of 1.0.1-fork.5: the compose template stops chaining the
-edge (and dashboard) to the api via `depends_on` — the fix for the recurring
-"update breaks the edge, reinstall it again" loop on rootless podman hosts.
-
-### CLI / compose install
-
-- **No more edge→api dependency chaining** (`apps/cli/src/lib/compose.ts`):
-  on podman hosts (where the `docker` command is a shim to rootless podman and
-  compose is podman-compose), every `depends_on` becomes a hard podman
-  dependency, and podman refuses to remove a container that dependents
-  reference. Chaining `edge → api (service_healthy)` therefore made EVERY api
-  recreate — i.e. every `openship update` — require removing the edge first,
-  which podman-compose 1.5.0 handles by failing the recreate
-  ("dependent containers must be removed first") and starting the OLD
-  container anyway while exiting 0: the update reported success while the
-  edge stayed stale or was left removed-and-not-recreated. The edge boots
-  from its baked nginx.conf plus mounted vhosts with loopback upstreams —
-  there was never a real startup coupling; the chaining (48bdcd385) was an
-  update-readiness gate. api keeps its postgres/redis `depends_on` (fresh-
-  install boot ordering; those base images rarely change).
-- **Real edge healthcheck** (curl `127.0.0.1:9145/health` against the baked
-  mgmt API; curl ships in the edge image): restores the readiness signal the
-  removed chaining approximated — compose `--wait` (docker hosts) now gates
-  updates on a SERVING edge, and `docker/podman ps` shows (un)healthy
-  instead of a crash-looping edge reading as success.
-
-### Upgrade notes
-
-- **CLI image only** (api/dashboard/edge images unchanged). No migration.
-- After updating the CLI, the next `openship update` / `openship up`
-  regenerates `~/.openship/compose/docker-compose.yml` without the chaining
-  and with the edge healthcheck. Existing installs on podman hosts that were
-  hand-patched already need nothing further; existing docker-host installs
-  pick the fix up on the same regenerate.
-- Rollout verified live on the fork's rootless-podman VPS:
-  `docker compose up -d --force-recreate api` now recreates cleanly (it
-  previously failed the dependent-container removal and kept the stale
-  container), and the recreated edge reports (healthy) under podman.
-
-## 1.0.1-fork.5
-
-Fork release on top of 1.0.1-fork.4: the Actions controller no longer pins the
-process event loop — the single most impactful reliability fix for busy
-deployments, where the dashboard degraded to 15–30s responses with random 503s
-on auth endpoints.
-
-### Performance / stability
-
-- **Self-pacing Actions controller tick** (`actions/lifecycle`): the controller
-  shares one event loop with the HTTP server, and its fixed 3s tick kept
-  re-firing while a pass was still expensive (slow GitHub, GC pressure, a busy
-  loop). The loop never drained, so interactive requests queued behind
-  background churn: session lookups and Redis calls overran their deadlines
-  (`EVALSHA timed out` warnings are loop-starvation artifacts, not Redis
-  faults), pg-pool connections timed out, and container-events watchers
-  unsubscribed on lease expiry in a self-sustaining sweep-retry churn. The
-  tick's wait is now derived from observed pressure — never shorter than the
-  old 3s, never shorter than the pass itself took, and while the loop is
-  saturated at least 15s (30s ceiling) — so interactive traffic always wins
-  the loop and background throughput is what gets sacrificed first.
-- **Event-loop pressure gauge** (`engine/lib/event-loop-pressure`): a cheap
-  250ms drift gauge exposing `eventLoopLagMaxMs()` / `isLoopSaturated()`.
-  Advisory backpressure for background loops — critical safety work (incident
-  handling, lease expiry) must never gate on it.
+- Webmail and the API support up to 10 attachments, including inline images,
+  with a 2 MiB limit per file and 5 MiB combined. Replies retain threading headers.
+  Cloud mail counts one send per recipient plus 10 sends per MiB of decoded
+  attachments, rounded up once per recipient.
+- Connect MCP clients from shared inboxes, choose mailbox permissions and review
+  proposed sends in the redesigned webmail settings.
+- Self-hosted installations can run Assistant agents on a connected server
+  they administer. Cloud and self-hosted installations now use the SDK's
+  public Mindwire daemon download location by default.
 
 ### Upgrade notes
 
-- Rebuild/update the **API image only** (dashboard, edge, CLI unchanged). No
-  migration. Safe to roll back to fork.4.
-- After updating, verify recovery with `docker stats openship_api_1`: CPU
-  should sit in the single digits with a quiet estate (the disease was a
-  metronome-stable ~60% single-core burn), and memory should plateau rather
-  than ratchet.
+- Back up your database before updating. Existing server deployments stay on
+  their current servers. Importing a cloud project is optional.
+- **Managed Cloud mail operators** should apply migration 0268 before rolling
+  out the API, drain older replicas that issue direct provider keys and run
+  `bun run --cwd apps/api cloud:check --mail-sending` in the SaaS environment.
+  Move clients to mailbox SMTP or a domain-scoped OpenShip key, verify delivery,
+  revoke old direct credentials in Sending and repeat the check until it passes.
+  Keep the instance secret consistent across replicas for encrypted retries.
 
-## 1.0.1-fork.4
+## 2.0.0
 
-Fork release on top of 1.0.1-fork.3: discovery TLS can now see and repair vhost
-certificate-path drift, the shared wildcard renewal gate no longer pins to a
-stopped requester, and each discovered service gets a Configure TLS drawer —
-the first UI for managed TLS configuration.
+**Recommended update.** OpenShip can now deploy applications directly into
+your cloud accounts. Choose a destination, review resources and estimated costs,
+and manage the release from the same project dashboard you use for a VPS.
 
-### Discovery TLS
+**Already running on a server?** Your projects stay on their current servers.
+Updating OpenShip does not move your workloads, change your proxy owner, or
+provision new cloud resources.
 
-- **Vhost certificate-path drift detection and repair** (the fork.3 canary
-  follow-up): a new adapter signal (`readVhostCertSelection`) reads the managed
-  vhost's emitted `ssl_certificate` directive and classifies it against the
-  expected exact/shared source — expected / confirmed drift / no TLS listener /
-  no managed route; an unreadable conf throws (unproven is never drift). Both
-  decision paths consume it: the `tls/ensure` skip now requires the vhost's
-  configured selection to match (confirmed drift queues durable work), and the
-  periodic certificate audit enqueues the same worker when files agree with
-  inventory but the vhost points elsewhere — repair re-registers the route
-  without requesting any new certificate. Bounded (5 rows/sweep), cursor-fair,
-  transient read failures wait for the next pass.
-- **Shared wildcard renewal unpinned from a stopped requester**: the dispatch's
-  fresh-backend gate selects an eligible running consumer (original requester
-  first, then row-authorized siblings); an all-stopped set defers with a
-  pattern-scoped reason. One stopped consumer no longer blocks a shared renewal.
-- **Configure TLS UI**: per-service drawer (provider select; Cloudflare saved-
-  credential selector showing names, zone id, discrete validity values; declared
-  wildcard + policy provenance; desired-vs-installed provider during a
-  transition; expiry; durable operation state/reason; service addressing and the
-  controlling labels) plus a server-level default-provider control (new
-  enrollments only). Separate Save (server:admin) and Ensure/Retry
-  (server:write) actions; preflight failures show inline with the draft
-  retained; i18n across all 10 locales.
+### Deployment destinations
 
-### Upgrade notes
+- **AWS Compose** — run web apps and workers on ECS Fargate, migrations as
+  one-off tasks, and scheduled jobs through EventBridge Scheduler. CodeBuild
+  builds Dockerfiles and publishes images to private ECR repositories. Stacks
+  using prebuilt images can skip the build.
+- **Data and storage** — choose RDS or Aurora for PostgreSQL and MySQL,
+  ElastiCache for Valkey, existing endpoints, and EFS for shared files.
+  New managed databases start empty. Import existing data separately.
+- **AWS sites and applications** — publish static assets through S3 and
+  CloudFront or run supported server applications on Lambda. Follow builds,
+  certificate validation, DNS setup and distribution changes in OpenShip.
+- **Cloudflare** — publish static sites, supported Node.js HTTP apps and
+  Next.js projects to Workers and Static Assets. OpenShip checks Next.js
+  compatibility in a temporary checkout and respects existing OpenNext setups.
+  Test dynamic routes and image handling before switching a production domain.
+- **Virtual machines** — create and manage supported machines on AWS, Azure,
+  Google Cloud and Oblien. Connected VMs use the standard server workflow.
+  Review the region, machine size and estimated charges before provisioning.
 
-- Rebuild/update the **API and dashboard** images (edge and CLI unchanged). No
-  migration (no schema change). Safe to roll back to fork.3 images; the only
-  persisted additions are durable operations the audit may enqueue, which the
-  fork.3 reuse path completes harmlessly.
-- Remote validation list (drift repair, audit path, healthy-skip regression,
-  mixed stopped-requester renewal, drawer UI) is in the fork validation recap.
+[Deploy Compose on AWS](https://github.com/oblien/openship/blob/v2.0.0/docs/aws-compose.md) · [Deploy to Cloudflare](https://github.com/oblien/openship/blob/v2.0.0/docs/cloudflare-deployments.md) · [Connect an Oblien VM](https://github.com/oblien/openship/blob/v2.0.0/docs/oblien-connected-servers.md)
 
-## 1.0.1-fork.3
+### Building and operating projects
 
-Fork release on top of 1.0.1-fork.2: one discovery TLS correctness fix found by
-remote Podman canary validation — TLS reuse must prove the route serves the
-material, not merely that the resolver can read it.
+- **Deploy wizard** — save a draft, configure each service, choose public
+  routes and review the topology and costs. Compare managed AWS containers
+  with running the stack on a VM. Estimates depend on usage and region.
+- **Sources** — connect self-hosted GitLab and Gitea instances or deploy a
+  local folder from the browser, desktop app or CLI. Private GitHub image
+  releases use repository authorization (#1970, #1890, #1967).
+- **Compose** — import `env_file` variables, respect multi-stage Dockerfile
+  `build.target` selections and include `docker-compose.override.yml` in CLI
+  runs. Review service changes while keeping saved overrides (#1878, #1933, #2002).
+- **Builds and rollbacks** — configure a runtime install command, scope
+  variables to build or runtime, and link external secrets. Fix protected
+  builds on OrbStack and clean up pulled images outside the rollback window
+  (#1899, #1943, #1956).
+- **Server compatibility** — align PHP upload limits with the web edge, fix
+  MinIO S3 redirect loops and check dashboard readiness before routing traffic
+  (#1885, #1958, #1963).
+- **Operations** — inspect service resources, task logs, traffic and health
+  from the project dashboard. Review usage, charges and invoices where the
+  connected provider and account permissions support them.
 
-### Discovery TLS
+### Networking, domains and backups
 
-- Shared-wildcard reuse now activates the REQUESTING child too. The reuse
-  dispatch's health read resolves through certDir, so an inherited
-  parent-wildcard pair satisfies the read the moment any consumer installed
-  it — a child whose live vhost still served its enrollment bootstrap pair
-  read as healthy without serving the pattern, and the reuse path skipped its
-  activation. Activation is an idempotent route re-register, so the child now
-  joins the fan-out unconditionally and "reused" keeps meaning every
-  authorized consumer SERVES the pattern.
-- Exact Cloudflare Origin CA reuse re-registers the route before completing
-  (`activateServerDomainCert`): readable material is not served material — a
-  vhost left on bootstrap (or a route lost after a partial install) is
-  repaired at completion instead of being recorded as active.
-- `tls/ensure` now returns `skipped`/`already_valid` for healthy
-  Cloudflare-managed material (exact and shared wildcard sources) when the
-  domain's recorded certificate identity EQUALS the edge read fingerprint and
-  the certificate is comfortably valid. A bootstrap or foreign pair never
-  skips, and a first-contact domain without recorded identity still queues —
-  matching the documented ensure contract for both providers.
+- **Live routing** — change public paths and ports on AWS Compose projects
+  without rebuilding images. Choose a primary hostname and follow DNS,
+  certificate and routing retries from Domains & Routes. Routing uses the
+  active deployment's provider and account (#2027).
+- **Self-hosted proxies** — external TLS can still forward to OpenShip.
+  If your own proxy manages the origin too, opt in per hostname. Deploy,
+  retry and removal leave that proxy configuration to you. Disconnect an
+  OpenShip-managed tunnel and remove local password protection before handing
+  off a route. You handle cleanup of existing proxy files. Other hostnames
+  keep their existing settings (#2026).
+- **Server networking** — add IPv6 support on the web edge, honor real IP
+  headers, return rate-limit headers on route-rule rejections, and diagnose
+  stale container addresses. DNS and TLS use the serving server. Fix HTTP-01
+  and DNS-01 challenges on containerized edges (#1999, #1975, #1813, #1881,
+  #1931, #1965, #1983).
+- **DNS cleanup** — track records created by OpenShip and verify ownership
+  before removing them during project cleanup. Tunnel settings identify the
+  connected Cloudflare account responsible for DNS (#1887, #1964, #2027).
+- **Backups** — create private S3 or R2 destinations from connected accounts
+  and estimate storage costs. Reuse SFTP sessions for incremental transfers.
+  When pause-while-copying is enabled, Docker stays paused across all selected
+  volumes (#2016, #2025).
 
-### Upgrade notes
+### Mail, Cloud and integrations
 
-- Rebuild/update the API image; dashboard, edge and CLI are unchanged. No
-  migration (no schema change). Safe to roll back to fork.2 images; the only
-  persisted additions are skip decisions, which carry no state.
+- **Mail** — add shared and dedicated Cloud mail plans, guided DNS and mailbox
+  setup, usage and recipient allowances, and plan upgrades. Self-hosted mail
+  setup remains available. Manage SMTP passwords per mailbox, edit sender
+  display names and find incoming and outgoing settings together (#1891,
+  #1908, #1959, #2019, #2020, #2024).
+- **Webmail and billing** — improve dark mode and sender selection, show
+  usage per mailbox and send invoices for paid mail subscriptions (#1937,
+  #1947, #2010).
+- **Cloud** — recover abandoned workspace locks, report proxied DNS correctly,
+  honor renewal grace for existing VMs, and prevent competing subscription
+  checkouts (#1888, #2014, #2011, #2000).
+- **Security** — patch the OpenResty edge, scope provider operations and
+  cluster access to the owning organization, and improve credential masking
+  and error reporting. Runtime security advisories now appear in Monitoring
+  (#1961, #1973, #2027).
+- **Dashboard and desktop** — close stale monitoring incidents when servers
+  are removed, improve mobile and translated screens, and restore the desktop
+  window after a renderer crash. Make project recovery easier to find after
+  reinstalling the desktop app and improve navigation for restricted accounts
+  (#1882, #1957, #1962).
+- **Integrations** — send notifications to X and Telegram topics. Improve MCP
+  authorization and action review, and refresh HTTP, SDK, CLI and MCP references
+  (#1986, #2023, #1918, #1883).
+- **Documentation** — refresh installation instructions, provider comparisons,
+  pricing, mail setup, migration and deployment guides (#1974, #2004, #2006,
+  #2008).
 
-## 1.0.1-fork.2
+### Upgrading from 1.x
 
-Fork release on top of the upstream v1.0.1 sync (1.0.1-fork.1): two discovery UX
-improvements — clickable service hostnames and a neutral, unbranded unavailable
-page for retained services.
+- Back up the database and configuration. Keep the existing encryption secret
+  so saved credentials remain readable. Update the API and dashboard together.
+  For a manual installation, apply the included migrations before serving traffic.
+- If you ran a managed mail preview, check that existing mail assignments have
+  a verified hostname before migrating.
+- Direct DNS API clients must send the plan ID returned by preview in the
+  apply request body, along with the selected server ID when applicable.
+  The dashboard supplies these fields automatically.
+- Managed hosting and backup destinations are optional. Your provider bills
+  the resources you create. For AWS Compose, use a dedicated account for
+  trusted workloads and review the requested administrator access.
 
-### Discovery
+[All changes since v1.0.2](https://github.com/oblien/openship/compare/v1.0.2...v2.0.0)
 
-- Service hostnames on the discovery cards are now external links (`https`, new
-  tab, `noopener noreferrer`) in every route phase — including the retained
-  unavailable form, so the operator can open exactly what a visitor sees without
-  leaving the card. Truncation, status badges and the action menu are preserved,
-  with hover and keyboard-focus styling plus a small external-link icon. Applies
-  to both the server overview and the dedicated `/discovery` page.
-
-### Edge
-
-- Replace the branded retained-service 503 page with a neutral, unbranded status
-  card: a generic icon, the heading "Application temporarily unavailable" and one
-  line "Please try again in a moment." No product name, logo, footer, links or
-  claims about the backend's internal state; light and dark appearances with
-  accessible contrast, inline styles and SVG only. HTTP 503, no-store caching,
-  TLS and ACME challenge handling, and operator custom pages are unchanged.
-- Bump `VHOST_GENERATION` to 7 so existing retained vhosts receive the new page
-  through the supported reconciliation paths: the API startup/deploy sweep
-  re-renders vhosts stamped below 7 from their saved route state, and discovery
-  repair upgrades a retained vhost in place on its next pass — no stop/start
-  cycle required.
-
-### Upgrade notes
-
-- Rebuild/update the API and dashboard images; the edge image and CLI are
-  unchanged. After `openship update`, the generation-7 sweep converts existing
-  retained vhosts on API startup.
 ## 1.0.2
 
 **Recommended update** for GitLab connections, Cloud deployment reliability,
@@ -649,42 +636,6 @@ to invoke administrative operations, including host command execution.
 - **Service copies and database scaling** — Independent service copies are separate
   deployments. Managed database replicas and failover use their existing database scaling
   flows.
-
-## 0.9.12-fork.4
-
-### Security
-
-- Edge: build OpenResty 1.31.9.1 (nginx 1.31.9) from the pinned, sha256-verified upstream
-  commit to pick up the 2026-11-18 nginx security release — ten CVEs including the HTTP/2
-  RCEs CVE-2026-123007 / CVE-2026-123633 ("nginx2root", public PoC + container-escape
-  chain). The official OpenResty 1.31.9.1 tag/image is not published yet
-  (openresty/openresty#1166), so the edge Dockerfile compiles it with the official
-  docker-openresty Alpine recipe until then; the real-image E2E suites build and test the
-  same stage. Reverts to a one-line `FROM openresty/openresty:1.31.9.1-alpine` when the
-  official image lands.
-
-## 0.9.12-fork.3
-
-### Discovery
-
-- Add a dedicated Discovery sidebar page with a server selector and direct server
-  links. Keep discovery accessible while container-engine health checks are pending
-  or failing, and clear stale data when switching accounts or workspaces.
-- Validate rescan summaries before reporting success and surface partial scan,
-  reconciliation, and repair failures.
-
-### Edge
-
-- Serve an Openship-branded "Application temporarily unavailable" page with HTTP
-  503 and no-store caching for retained discovered services. Preserve HTTPS and
-  challenge handling, and upgrade existing retained vhosts through discovery repair
-  without requiring another stop/start cycle.
-
-### Podman
-
-- Disable SELinux labeling for the API container so it can access the mounted
-  Podman socket on SELinux-enforcing hosts, restoring container operations and
-  lifecycle-event monitoring.
 
 ## 0.9.12
 

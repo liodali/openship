@@ -1,24 +1,15 @@
-"use client";
-
-import { useCopy } from "@/i18n/use-copy";
+import { Icon } from "@repo/ui/icons";
 import type { MailProduct } from "@repo/core/managed-mail";
+import { useCopy } from "@/i18n/use-copy";
 import type { MailPricing } from "@/lib/pricing";
 
-const modes = [
-  { id: "mailboxes", featureKey: "shared", shortLabel: "Shared" },
-  { id: "dedicated", featureKey: "dedicated", shortLabel: "Dedicated" },
-  { id: "sending", featureKey: "relay", shortLabel: "API" },
-] as const;
+const featureKeys = {
+  mailboxes: "shared",
+  dedicated: "dedicated",
+  sending: "relay",
+} satisfies Record<MailProduct, keyof MailPricing["features"]>;
 
 const features = [
-  {
-    group: "Sending",
-    rows: [
-      { id: "sending-api", name: "Send from your app via API" },
-      { id: "domain-keys", name: "Send-only keys per domain" },
-      { id: "sending-usage", name: "Track sending usage" },
-    ],
-  },
   {
     group: "Mailboxes",
     rows: [
@@ -28,59 +19,81 @@ const features = [
       { id: "mail-assistant", name: "AI summaries and reply drafts" },
     ],
   },
+  {
+    group: "Sending",
+    rows: [
+      { id: "sending-api", name: "Send from your app via API" },
+      { id: "domain-keys", name: "Send-only keys per domain" },
+      { id: "sending-usage", name: "Track sending usage" },
+    ],
+  },
 ] as const;
 
 export function MailFeatureComparison({
-  mode,
+  choices,
   includedFeatures,
 }: {
-  mode: MailProduct;
+  choices: ReadonlyArray<{ id: MailProduct; name: string }>;
   includedFeatures: MailPricing["features"];
 }) {
   const copy = useCopy();
   return (
-    <table className="mail-feature-comparison">
-      <caption>{copy("Compare features")}</caption>
-      <thead>
-        <tr>
-          <td />
-          {modes.map((option) => (
-            <th key={option.id} scope="col" data-selected={option.id === mode || undefined}>
-              {copy(option.shortLabel)}
-            </th>
+    <section id="compare-features" className="mail-compare" aria-labelledby="mail-compare-title">
+      <h3 id="mail-compare-title" className="mail-heading mail-delivery-title">
+        {copy("Compare features")}
+      </h3>
+      <table aria-labelledby="mail-compare-title">
+        <colgroup>
+          <col className="mail-compare-label" />
+          {choices.map(({ id }) => (
+            <col key={id} />
           ))}
-        </tr>
-      </thead>
-      {features.map((group) => (
-        <tbody key={group.group}>
+        </colgroup>
+        <thead>
           <tr>
-            <th colSpan={4} scope="rowgroup">
-              {copy(group.group)}
-            </th>
+            <th scope="col">{copy("Features")}</th>
+            {choices.map(({ id, name }) => (
+              <th key={id} scope="col" data-product={id}>
+                <label htmlFor={`mail-product-${id}`}>
+                  <strong>{name}</strong>
+                </label>
+              </th>
+            ))}
           </tr>
-          {group.rows.map((feature) => (
-            <tr key={feature.name}>
-              <th scope="row">{copy(feature.name)}</th>
-              {modes.map((option) => {
-                const included = includedFeatures[option.featureKey].includes(feature.id);
-                return (
-                  <td key={option.id} data-selected={option.id === mode || undefined}>
-                    <span
-                      aria-hidden="true"
-                      className={included ? "mail-feature-yes" : "mail-feature-no"}
-                    >
-                      {included ? "✓" : "–"}
-                    </span>
-                    <span className="sr-only">
-                      {included ? copy("Included") : copy("Not included")}
-                    </span>
-                  </td>
-                );
-              })}
+        </thead>
+        {features.map(({ group, rows }) => (
+          <tbody key={group}>
+            <tr className="mail-compare-group">
+              <th scope="rowgroup">{copy(group)}</th>
+              {choices.map(({ id }) => (
+                <td key={id} aria-hidden="true" data-product={id} />
+              ))}
             </tr>
-          ))}
-        </tbody>
-      ))}
-    </table>
+            {rows.map(({ id, name }) => (
+              <tr key={id}>
+                <th scope="row">{copy(name)}</th>
+                {choices.map(({ id: product }) => {
+                  const included = includedFeatures[featureKeys[product]].includes(id);
+                  return (
+                    <td key={product} data-product={product}>
+                      {included ? (
+                        <span className="mail-compare-check">
+                          <Icon name="check" size={14} aria-hidden="true" />
+                        </span>
+                      ) : (
+                        <Icon name="minus" aria-hidden="true" className="mail-compare-minus" size={14} />
+                      )}
+                      <span className="sr-only">
+                        {included ? copy("Included") : copy("Not included")}
+                      </span>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        ))}
+      </table>
+    </section>
   );
 }

@@ -2,6 +2,7 @@
   "localized": [
     "pricing",
     "features",
+    "cloud-providers",
     "apps",
     "deploy",
     "deployments",
@@ -9,7 +10,7 @@
     "compare",
     "sla",
     "referrals",
-    "mail",
+    "email",
     "download",
     "about",
     "trust",

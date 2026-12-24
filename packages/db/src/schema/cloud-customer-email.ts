@@ -3,14 +3,25 @@ import { pgTable, text, timestamp, integer, jsonb, index, check } from "drizzle-
 import { user } from "./auth";
 import { organization } from "./organization";
 
-export interface CustomerPaymentEmail {
-  scope: "hosting" | "management";
+interface CustomerBillingResource {
+  scope: "hosting" | "management" | "mail";
   workspaceId?: string;
+  serviceId?: string;
   namespace: string;
+  productName: string;
+}
+
+export interface CustomerPaymentEmail extends CustomerBillingResource {
   paymentId: string;
   amountCents: number;
   currency: "usd";
-  productName: string;
+}
+
+export interface CustomerCancellationEmail extends CustomerBillingResource {
+  /** Provider cancellation request time; stable across delivery retries and period end. */
+  canceledAt: string;
+  /** A scheduled end, or null when the subscription has already ended. */
+  endsAt: string | null;
 }
 
 export interface CustomerCancellationEmail {

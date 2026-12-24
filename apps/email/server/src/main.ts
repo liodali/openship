@@ -28,6 +28,7 @@ import { trpcServer } from '@hono/trpc-server';
 import { serveStatic } from '@hono/bun';
 import { env } from './env';
 import { authRoutes } from './routes/auth';
+import { hubspotCallback, hubspotCallbackPath } from './mail/notifications/hubspot-oauth';
 import { idleRoute } from './routes/idle';
 import { appRouter } from './trpc';
 import { buildContext } from './ctx';
@@ -37,12 +38,21 @@ import { renderIndexHtml } from './lib/index-html';
 import { sendingAdminRoute } from './routes/sending-admin';
 import { brandingAdminRoute } from './routes/branding-admin';
 import type { Server } from 'bun';
+import { startNotificationWorker } from './mail/notifications/worker';
 import { startOutboxWorker } from './mail/outbox';
+import { agentOAuthRoutes } from './mail/agent-oauth';
 import { mailMcpRoutes } from './mail/mcp';
 
 const app = new Hono();
 
-app.use('*', logger());
+// The consent URL and sign-in redirect carry OAuth state and the callback.
+const requestLog = logger();
+app.use('*', (c, next) =>
+  c.req.path === hubspotCallbackPath ||
+  ((c.req.path === '/settings/agents' || c.req.path === '/login') && c.req.query('client_id') !== undefined)
+    ? next()
+    : requestLog(c, next),
+);
 
 // Defense-in-depth HTTP response headers. We're primarily an API server,
 // so we deliberately leave CSP unset (the only HTML we ever return is
@@ -102,8 +112,10 @@ app.use(
   }),
 );
 
+app.get(hubspotCallbackPath, hubspotCallback);
 app.route('/auth', authRoutes);
 app.route('/mail', idleRoute);
+app.route('/', agentOAuthRoutes);
 app.route('/mcp', mailMcpRoutes);
 // Token-gated write API for branding. Openship's dashboard PATCHes
 // here using the shared BRANDING_ADMIN_TOKEN. Reads (`/branding.json`)
@@ -182,6 +194,7 @@ app.get('*', sendIndexHtml);
 
 const port = env.PORT;
 startOutboxWorker();
+startNotificationWorker();
 console.log(`[zero] listening on http://localhost:${port}`);
 
 export default {

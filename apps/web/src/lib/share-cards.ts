@@ -43,34 +43,40 @@ export const sectionCards = {
     art: { feature: "project-environments" },
     layout: "masthead",
   },
+  "cloud-providers": {
+    title: "Deploy to your cloud.",
+    subtitle: "AWS, Google Cloud, Azure, Cloudflare and Oblien in one dashboard.",
+    art: { object: "cloud-accounts" },
+    layout: "reverse",
+  },
   compare: {
     title: "Compare platforms.",
     subtitle: "See how OpenShip compares with other ways to run your apps.",
     art: { object: "compare" },
   },
-  mail: {
+  email: {
     eyebrow: "OpenShip Mail",
     title: "Email on your own domain.",
     art: { object: "mail" },
     layout: "reverse",
   },
-  "mail/setup-guide/android": {
+  "email/setup-guide/android": {
     eyebrow: "Mail setup",
     title: "Gmail on Android.",
     art: { object: "android" },
   },
-  "mail/setup-guide/ios": {
+  "email/setup-guide/ios": {
     eyebrow: "Mail setup",
     title: "Apple Mail on iOS and macOS.",
     art: { object: "ios" },
     layout: "reverse",
   },
-  "mail/setup-guide/desktop": {
+  "email/setup-guide/desktop": {
     eyebrow: "Mail setup",
     title: "Desktop mail clients.",
     art: { object: "desktop" },
   },
-  "mail/setup-guide/nodemailer": {
+  "email/setup-guide/nodemailer": {
     eyebrow: "Mail setup",
     title: "Send with Nodemailer.",
     art: { object: "nodemailer" },
@@ -84,7 +90,7 @@ export const sectionCards = {
   },
   support: {
     title: "Customer support.",
-    subtitle: "Get help with deployments, your account or billing.",
+    subtitle: "Email support or sign in to open a request from your dashboard.",
     art: { object: "support" },
   },
   trust: {
@@ -103,8 +109,8 @@ export const sectionCards = {
   terms: { title: "Terms of service.", art: { object: "terms" } },
   blog: {
     title: "The OpenShip blog.",
-    subtitle: "Stories and guides from the team.",
-    art: { object: "journal" },
+    subtitle: "Cloud hosting, Docker, databases and migration guides.",
+    art: { screenshot: "/screenshots/blog/cloud-bandwidth-costs.png" },
     layout: "reverse",
   },
   changelog: {

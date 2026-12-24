@@ -27,7 +27,8 @@
  */
 
 import { ROUTE_AUTH_THREAD_POOL, ROUTE_AUTH_VM_POOL, ROUTE_AUTH_STATE } from "./route-protection";
-import { edgeRealIpConf } from "./edge-real-ip";
+import { EDGE_CONTAINER_REAL_IP_POLICY_GLOB } from "./edge-real-ip";
+import { edgeIpv6Include } from "./edge-ipv6";
 import { EDGE_NOT_FOUND_LOCATION } from "./edge-not-found";
 import {
   ACME_CHALLENGE_LOCATION,
@@ -120,19 +121,10 @@ ${dicts}
     # OpenResty default lualib + the baked openship modules.
     lua_package_path "${EDGE_LUA_PACKAGE_PATH}";
 
-    # Connection header for proxied requests: upgrade ONLY when the request
-    # itself upgrades (WebSocket), empty otherwise. See EDGE_CONNECTION_UPGRADE_MAP.
-    # The managed vhosts each repeat this map in their own prelude, so an edge
-    # running an OLDER image still accepts them; this copy serves hand-written
-    # site confs that use the conventional $connection_upgrade name. Declaring
-    # the same map twice is accepted by nginx (last one wins) and both
-    # declarations are identical.
-${indent(EDGE_CONNECTION_UPGRADE_MAP, 4)}
-
-${indent(edgeRealIpConf().trimEnd(), 4)}
-
-    # Managed vhosts — the api drops <slug>.conf here (host bind mount). An empty
-    # glob is not an error, so a fresh edge boots fine.
+    # The image seeds the default client-IP policy before startup. Old APIs can
+    # still update operator proxies through the separate *.conf include. The
+    # wildcard lets an older API preflight an empty read-only mount with -t.
+    include ${OPENRESTY_DEFAULT_PATHS.sitesDir}/${EDGE_CONTAINER_REAL_IP_POLICY_GLOB};
     include ${OPENRESTY_DEFAULT_PATHS.sitesDir}/*.conf;
 
     # Default catch-all. Answers the two probes that arrive addressed to a bare IP
@@ -141,6 +133,7 @@ ${indent(edgeRealIpConf().trimEnd(), 4)}
     # OpenResty welcome page away.
     server {
         listen 80 default_server;
+        ${edgeIpv6Include("http-default")}
         server_name _;
 
         # ACME http-01 → certbot's transient standalone server on the loopback

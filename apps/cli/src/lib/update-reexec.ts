@@ -137,6 +137,6 @@ function shebangInterpreter(path: string): string | null {
  * program's preAction hook in index.ts), so it must precede the subcommand to be
  * parsed as one — `--json update`, never `update --json`.
  */
-export function applyOnlyArgv(selfArgs: string[], json: boolean): string[] {
-  return [...selfArgs, ...(json ? ["--json"] : []), "update", "--apply-only"];
+export function applyOnlyArgv(selfArgs: string[], json: boolean, recover = false): string[] {
+  return [...selfArgs, ...(json ? ["--json"] : []), "update", recover ? "--recover" : "--apply-only"];
 }

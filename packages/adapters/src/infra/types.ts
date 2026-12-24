@@ -47,8 +47,6 @@ export type VhostCertSelection =
   | { selection: "no_tls_listener" };
 
 export interface RoutingProvider {
-  /** Dial from the proxy's own network namespace, never the control plane's. */
-  probeUpstream?(host: string, port: number): Promise<TcpProbeResult>;
   setRouteEdgePages?(domain: string, pages: import("@repo/core").CompiledEdgePages | null): Promise<boolean>;
   getRouteEdgePages?(domain: string): Promise<import("@repo/core").CompiledEdgePages | null | undefined>;
   /** Full loopback upstream inventory from this edge's own connection.
@@ -211,6 +209,7 @@ export interface ProvisionCertOptions {
   dnsCleanupHook?: string;
   /** Hook bodies that the provider must materialize beside Certbot on its target. */
   dnsAuthHookScript?: string;
+  issueDnsCertificate?: (provider: DnsCertificateProvider) => Promise<ManualCert>;
   dnsCleanupHookScript?: string;
 }
 

@@ -557,7 +557,6 @@
     "fullJobLog": "Das vollständige Job-Log wird angezeigt.",
     "approvals": "Genehmigungen",
     "noApprovals": "Keine ausstehenden Genehmigungen in OpenShip.",
-    "approvalClosed": "Dieser Lauf wartet nicht mehr auf eine Genehmigung.",
-    "dispatchAttempt": "Startversuch"
+    "approvalClosed": "Dieser Lauf wartet nicht mehr auf eine Genehmigung."
   }
 }

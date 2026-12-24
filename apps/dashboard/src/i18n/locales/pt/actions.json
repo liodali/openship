@@ -557,7 +557,6 @@
     "fullJobLog": "Exibindo o log completo do job.",
     "approvals": "Aprovações",
     "noApprovals": "Não há aprovações pendentes no OpenShip.",
-    "approvalClosed": "Esta execução já não aguarda aprovação.",
-    "dispatchAttempt": "Tentativa de execução"
+    "approvalClosed": "Esta execução já não aguarda aprovação."
   }
 }

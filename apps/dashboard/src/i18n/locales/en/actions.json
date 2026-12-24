@@ -557,7 +557,6 @@
     "fullJobLog": "Showing the complete job log.",
     "approvals": "Approvals",
     "noApprovals": "No pending approvals in OpenShip.",
-    "approvalClosed": "This run is no longer waiting for approval.",
-    "dispatchAttempt": "Dispatch attempt"
+    "approvalClosed": "This run is no longer waiting for approval."
   }
 }

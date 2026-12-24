@@ -14,19 +14,6 @@ import type { Context } from "hono";
  */
 export function parseBearerToken(c: Context): string | null {
   const raw = c.req.header("authorization") ?? c.req.header("Authorization");
-  if (!raw) return null;
-  const m = /^bearer\s+(.+)$/i.exec(raw.trim());
-  if (m) return m[1]!.trim();
-  const b = /^basic\s+(.+)$/i.exec(raw.trim());
-  if (b) {
-    try {
-      const decoded = Buffer.from(b[1], "base64").toString("utf8");
-      const idx = decoded.indexOf(":");
-      // Basic is user:password — the password half is the credential.
-      return idx >= 0 ? decoded.slice(idx + 1) || null : null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  const m = raw ? /^bearer\s+(.+)$/i.exec(raw.trim()) : null;
+  return m ? m[1]!.trim() : null;
 }

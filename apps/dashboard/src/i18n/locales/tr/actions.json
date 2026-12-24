@@ -557,7 +557,6 @@
     "fullJobLog": "İş günlüğünün tamamı gösteriliyor.",
     "approvals": "Onaylar",
     "noApprovals": "OpenShip’te bekleyen onay yok.",
-    "approvalClosed": "Bu çalıştırma artık onay beklemiyor.",
-    "dispatchAttempt": "Deneme"
+    "approvalClosed": "Bu çalıştırma artık onay beklemiyor."
   }
 }

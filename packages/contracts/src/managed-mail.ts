@@ -1,4 +1,5 @@
 import { isValidCustomHostname, mailHostname } from "@repo/core";
+import { CheckoutReturnModeSchema } from "./billing-inputs";
 import type { BillingPlanChangeQuote } from "./billing";
 import { Type, type Static } from "@sinclair/typebox";
 
@@ -19,6 +20,8 @@ const count = Type.Integer({ minimum: 1 });
 const cents = Type.Integer({ minimum: 0 });
 const productCopy = Type.Object({ name: Type.String(), description: Type.String() });
 export const MailPricingSchema = Type.Object({
+  sendingCentsPerThousand: Type.Optional(count),
+  recipientPacks: Type.Optional(Type.Object({ centsPerThousand: count, thousands: Type.Array(count) })),
   features: Type.Object({
     shared: Type.Array(Type.String()),
     dedicated: Type.Array(Type.String()),
@@ -41,14 +44,22 @@ export const MailPricingSchema = Type.Object({
       mailboxes: count,
       storageMB: count,
       recipients: count,
+      mailboxRecipients: Type.Optional(count),
     }),
     { minItems: 1 },
   ),
 });
+export const MailRecipientPackInput = Type.Object({ thousands: count, purchaseId: Type.String({ pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$" }) }, { additionalProperties: false });
 export type MailPricing = Static<typeof MailPricingSchema>;
+/** Keep the Cloud plan separate from the server where a relay is installed. */
+export function mailSendingPath(path: string, serviceId?: string) {
+  return serviceId === undefined ? path : path + "?serviceId=" + encodeURIComponent(serviceId);
+}
+
 export const isManagedMailId = (id: string) => id.startsWith("managed-mail-");
 export const MAIL_TENANT_TOKEN_PREFIX = "opsh_mail_";
 export const CUSTOMER_WEBMAIL_PROJECT_HEADER = "x-openship-webmail-project";
+export const MAIL_DEDICATED_VM_HEADER = "x-openship-mail-vm";
 export const MAIL_SERVICE_HEADER = "x-openship-mail-service";
 export const managedMailNamespacePattern = /^openship-mail-[a-f0-9]{32}$/;
 export function managedMailDomainProof(serviceId: string, domain: string) {
@@ -95,6 +106,11 @@ export const WebmailAddressInput = Type.Union([
   Type.Object({ mode: Type.Literal("custom"), customDomain: Type.String({ minLength: 3, maxLength: 253 }) }, { additionalProperties: false }),
 ]);
 
+export interface DedicatedMailRuntime {
+  webmail: "pending" | "starting" | "running" | "failed";
+  engine: "connecting" | "access_denied" | "awaiting_domain" | "installing" | "ready";
+}
+
 export interface ManagedMailSummary {
   services?: Array<{
     id: string;
@@ -121,15 +137,17 @@ export interface ManagedMailSummary {
   hasBillingAccount?: boolean;
   sendingConfigured?: boolean;
   sendingAllowance?: number;
+  /** The sender entitlement can differ from the mailbox domain allowance. */
+  sendingDomainLimit?: number;
   pendingPlan?: PaidMailPlan;
   pendingProduct?: MailProduct;
   product?: MailProduct;
   dedicated?: boolean;
   hostingAvailable?: boolean;
   reservedHostingAvailable?: boolean;
-  reservedGrant?: { plan: PaidMailPlan; serviceId?: string };
+  reservedGrant?: { plan: PaidMailPlan; serviceId?: string; limits?: ManagedMailSummary["limits"] };
   service:
-    | (MailboxHost & { id: string; webmailProjectId?: string; webmailSetup?: { address?: WebmailAddress; hostname?: string; inboxDomainDraft?: string; needsHostAssignment?: true }; customerDns?: { ipv6: string; domain?: string } } & (
+    | (MailboxHost & { id: string; webmailProjectId?: string; webmailSetup?: { needsInstall?: true; readyHostname?: string; runtime?: DedicatedMailRuntime; address?: WebmailAddress; hostname?: string; inboxDomainDraft?: string; inboxSenderId?: string; needsHostAssignment?: true }; customerDns?: { ipv6: string; domain?: string } } & (
           | { provisioning: "payment" | "vm" | "network" | "install" }
           | { provisioning?: undefined; hostname: string; webmailUrl: string | null }
         ))
@@ -138,6 +156,7 @@ export interface ManagedMailSummary {
 export const MailCheckoutInput = Type.Object(
   {
     plan: paidPlan,
+    returnMode: Type.Optional(CheckoutReturnModeSchema),
     product: Type.Optional(Type.Union(MAIL_PRODUCTS.map((product) => Type.Literal(product)))),
     storageGB: Type.Optional(count),
     expectedMonthlyCents: Type.Optional(cents),
@@ -163,9 +182,15 @@ export const SendingDomainInput = Type.Object(
   { additionalProperties: false },
 );
 export const mailSenderId = Type.String({ pattern: "^[A-Za-z0-9_-]{1,64}$" });
+export const ManagedSetupRelayInput = Type.Object({
+  senderId: mailSenderId,
+  serviceId: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9_-]{1,128}$" })),
+}, { additionalProperties: false });
+export type ManagedSetupRelay = Static<typeof ManagedSetupRelayInput>;
 export const DedicatedInboxDomainInput = Type.Object({
   ...SendingDomainInput.properties,
   draft: Type.Optional(Type.Literal(true)),
+  senderId: Type.Optional(mailSenderId),
 }, { additionalProperties: false });
 export const InboxDnsInput = Type.Object({
   ...SendingDomainInput.properties,
@@ -175,18 +200,59 @@ export const InboxDnsInput = Type.Object({
 export type InboxDnsRequest = Static<typeof InboxDnsInput>;
 
 export type SendingDomainRequest = Static<typeof SendingDomainInput>;
+export const MailboxSmtpPasswordInput = Type.Object({
+  label: Type.String({ minLength: 1, maxLength: 100, pattern: "^[^\\u0000-\\u001f\\u007f]+$" }),
+}, { additionalProperties: false });
+
+export interface MailboxSmtpSettings {
+  host: string;
+  port: number;
+  security: "STARTTLS required";
+  username: string;
+  from: string;
+}
+
+export interface MailboxSmtpPasswords {
+  mailboxLogin?: MailboxSmtpSettings;
+  settings: MailboxSmtpSettings;
+  unavailable: "mail-server" | "verify-domain" | "inactive" | null;
+  passwords: Array<{ id: string; label: string }>;
+}
+
 export const MailRelayKeyInput = Type.Object({
   installation: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   installedId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
 }, { additionalProperties: false });
 export const MAIL_SEND_PATH = "/mail/send";
 const address = Type.String({ maxLength: 254, pattern: "^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$" });
+export const MAIL_ATTACHMENT_LIMITS = {
+  files: 10, perFile: 2 * 1024 * 1024, combined: 5 * 1024 * 1024,
+  // Includes base64, message bodies and JSON overhead.
+  submission: 8 * 1024 * 1024,
+} as const;
+// Visible ASCII excluding angle brackets and @ on either side of the single separator.
+const threadId = Type.String({ maxLength: 254, pattern: "^<[!-;=?A-~]+@[!-;=?A-~]+>$" });
+const mailAttachment = Type.Object({
+  filename: Type.String({ minLength: 1, maxLength: 255, pattern: "^[^/\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$" }),
+  contentType: Type.String({ maxLength: 78, pattern: "^[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+$" }),
+  content: Type.String({ minLength: 4, maxLength: 4 * Math.ceil(MAIL_ATTACHMENT_LIMITS.perFile / 3),
+    description: "Standard base64 file bytes, without a data URL prefix." }),
+  disposition: Type.Optional(Type.Union([Type.Literal("attachment"), Type.Literal("inline")])),
+  contentId: Type.Optional(Type.String({ maxLength: 78, pattern: "^[a-zA-Z0-9_.+@-]+$" })),
+}, { additionalProperties: false });
 export const MailSendInput = Type.Object({
   from: address,
+  fromName: Type.Optional(Type.String({
+    minLength: 1, maxLength: 128, pattern: "^(?=\\s*\\S)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+    description: "Display name beside the From address. Sender authorization and quotas use the address.",
+  })),
   to: Type.Array(address, { maxItems: 50 }),
   cc: Type.Optional(Type.Array(address, { maxItems: 50 })),
   bcc: Type.Optional(Type.Array(address, { maxItems: 50 })),
   replyTo: Type.Optional(Type.Array(address, { maxItems: 50 })),
+  inReplyTo: Type.Optional(threadId),
+  references: Type.Optional(Type.Array(threadId, { minItems: 1, maxItems: 32 })),
+  attachments: Type.Optional(Type.Array(mailAttachment, { maxItems: MAIL_ATTACHMENT_LIMITS.files })),
   subject: Type.String({ minLength: 1, maxLength: 998, pattern: "^[^\\x00-\\x1f\\x7f]+$" }),
   text: Type.Optional(Type.String({ minLength: 1, maxLength: 250000 })),
   html: Type.Optional(Type.String({ minLength: 1, maxLength: 250000 })),

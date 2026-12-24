@@ -1,29 +1,51 @@
 import { repos } from "@repo/db";
 import { diagnostics } from "@repo/core/diagnostics";
 import { scheduleSystemJob } from "../../lib/system-jobs";
-import { isCpuSaturated, isLoopSaturated } from "../../lib/event-loop-pressure";
+import { reconcileRecipientPacks } from "./recipient-packs";
+import { reconcileSendingReceipts } from "./sending-quota";
 import { reconcileSending } from "./sending";
+import { dedicatedFleet, renewDedicatedWorkerAccess } from "./dedicated-fleet";
 import { warmMailFleet } from "./fleet";
 import { reconcileMailChange } from "./plan-change";
 
 export async function startManagedMail() {
   await scheduleSystemJob({
+    jobId: "managed-mail:recipient-packs", cronExpression: "* * * * *",
+    run: async () => { await reconcileRecipientPacks(); return { ok: true }; },
+  });
+  await scheduleSystemJob({
+    jobId: "managed-mail:receipts", cronExpression: "* * * * *",
+    run: async () => { await reconcileSendingReceipts(); return { ok: true }; },
+  });
+  await scheduleSystemJob({
     jobId: "managed-mail:prepare",
     cronExpression: "* * * * *",
     run: async () => {
-      // Advisory backpressure: provisioning work is durable (rows carry their
-      // state), so deferring a tick under CPU/loop pressure only delays it.
-      if (isCpuSaturated() || isLoopSaturated()) return { ok: true, deferred: true };
       await warmMailFleet();
       return { ok: true };
+    },
+  });
+  await scheduleSystemJob({
+    jobId: "managed-mail:installer-access", cronExpression: "*/5 * * * *",
+    run: async () => {
+      const fleet = dedicatedFleet();
+      if (!fleet) return { renewed: 0 };
+      const before = new Date(Date.now() + 20 * 60_000);
+      const rows = await repos.managedMail.workersDueForSshRenewal(before);
+      for (const row of rows) {
+        try {
+          await renewDedicatedWorkerAccess(row, fleet, before);
+        } catch {
+          diagnostics.warn("managed-mail", "Dedicated installer access renewal will retry.", { serviceId: row.id });
+        }
+      }
+      return { checked: rows.length };
     },
   });
   await scheduleSystemJob({
     jobId: "managed-mail:plan-changes",
     cronExpression: "* * * * *",
     run: async () => {
-      // Advisory backpressure: plan changes retry from durable rows.
-      if (isCpuSaturated() || isLoopSaturated()) return { ok: true, deferred: true };
       for (const { organizationId, target } of await repos.managedMail.unfinishedChanges()) {
         if (!organizationId) continue;
         try {
