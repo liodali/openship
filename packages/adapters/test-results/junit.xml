@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="37" failures="0" errors="0" time="1.060363584">
+    <testsuite name="src/runtime/docker-builder-mode.test.ts" timestamp="2026-11-05T01:07:48.191Z" hostname="Mac.fritz.box" tests="37" failures="0" errors="0" skipped="0" time="1.060363584">
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="resolveDockerodeBuilderMode &gt; resolves %p to %p" time="0.003321042">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="resolveDockerodeBuilderMode &gt; resolves %p to %p" time="0.000313708">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="resolveDockerodeBuilderMode &gt; resolves %p to %p" time="0.003048542">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="resolveDockerodeBuilderMode &gt; resolves %p to %p" time="0.000535958">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="resolveDockerodeBuilderMode &gt; resolves %p to %p" time="0.000244542">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="resolveDockerodeBuilderMode &gt; resolves %p to %p" time="0.000170083">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="resolveDockerodeBuilderMode &gt; resolves %p to %p" time="0.000148667">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="resolveDockerodeBuilderMode &gt; resolves %p to %p" time="0.00013225">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; matches the real raw-upgrade 404 the Bun path emits" time="0.0017905">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; matches docker-modem&apos;s dial error shape" time="0.000965917">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; does not match %p" time="0.000500917">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; does not match %p" time="0.000202291">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; does not match %p" time="0.000239125">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; does not match %p" time="0.000229708">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; does not match %p" time="0.000168042">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; does not match %p" time="0.00019975">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; does not match %p" time="0.00010325">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; does not match %p" time="0.000094875">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; does not match %p" time="0.000189167">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="isBuildKitSessionUnavailable &gt; ignores non-Error rejections" time="0.000321375">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="DockerRuntime buildViaDockerode BuildKit fallback &gt; retries with the classic builder when the daemon has no /session endpoint" time="0.283010333">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="DockerRuntime buildViaDockerode BuildKit fallback &gt; fails with the real error when the classic retry fails too" time="0.057400209">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="DockerRuntime buildViaDockerode BuildKit fallback &gt; does not retry a genuine build failure" time="0.00926675">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="DockerRuntime buildViaDockerode BuildKit fallback &gt; never selects BuildKit under OPENSHIP_BUILDER_MODE=classic, even for BuildKit-only syntax" time="0.127489792">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="DockerRuntime buildViaDockerode BuildKit fallback &gt; honours an explicit buildkit pin: a /session 404 fails the build, no fallback" time="0.168003667">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="DockerRuntime buildViaDockerode BuildKit fallback &gt; falls back on the REAL status-line shape Podman produces" time="0.056519541">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="daemonSupportsBuildKitSession probe &gt; classifies Podman by Components name and Platform name" time="0.00423975">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="daemonSupportsBuildKitSession probe &gt; derives a stable cache key from the modem&apos;s coordinates" time="0.005288333">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="daemonSupportsBuildKitSession probe &gt; answers per daemon and caches the probe" time="0.003758208">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="daemonSupportsBuildKitSession probe &gt; returns null (inconclusive) when the daemon can&apos;t be asked" time="0.000453834">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="useFreshBuildConnection &gt; swaps the modem agent and restores it afterwards" time="0.000474958">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="useFreshBuildConnection &gt; uses an https agent for https modems" time="0.000188583">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="useFreshBuildConnection &gt; restore is identity-guarded: a foreign swap is never clobbered" time="0.000124417">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="useFreshBuildConnection &gt; tolerates a modem-less client" time="0.000240042">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="buildViaDockerode daemon probe + fresh-connection fallback &gt; skips the BuildKit attempt outright when /version says Podman" time="0.231503375">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="buildViaDockerode daemon probe + fresh-connection fallback &gt; still prefers BuildKit when the daemon is dockerd, and the reactive fallback swaps to a fresh connection" time="0.075520209">
+        </testcase>
+        <testcase classname="src/runtime/docker-builder-mode.test.ts" name="buildViaDockerode daemon probe + fresh-connection fallback &gt; keeps the reactive fallback when the probe cannot reach the daemon" time="0.015508833">
+        </testcase>
+    </testsuite>
+</testsuites>

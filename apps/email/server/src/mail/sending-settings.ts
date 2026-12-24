@@ -1,5 +1,6 @@
 import { eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db';
+import { env } from '../env';
 import { encryptSecret, decryptSecret } from '../lib/crypto';
 
 // The existing column and encryption context identify the key issuer: a provider
@@ -10,6 +11,16 @@ export function sendingAuthority(issuer: string) {
     return { apiOrigin, namespace };
   }
   return issuer.includes('://') ? { apiOrigin: issuer } : { namespace: issuer };
+}
+
+// Read the transport only. Composer metadata must never fetch or return the key.
+export function usesOpenShipRelay(email: string) {
+  const domain = email.toLowerCase().split('@')[1];
+  if (!domain) return false;
+  const saved = db.select({ namespace: schema.sendingDomain.namespace }).from(schema.sendingDomain)
+    .where(eq(schema.sendingDomain.domain, domain)).get();
+  if (saved) return !!sendingAuthority(saved.namespace).apiOrigin;
+  return !hostedSendingNamespace() && !!env.managedSending && 'apiOrigin' in env.managedSending;
 }
 
 export function sendingSettings(domain: string) {
@@ -48,6 +59,11 @@ export const sharedHosting = 'shared';
 /** Apply the same hosting restriction when a domain key is installed and when it is used. */
 export function permitsSendingNamespace(hosted: string | undefined, namespace: string | undefined) {
   return !hosted || (!!namespace && (hosted === sharedHosting || namespace === hosted));
+}
+
+/** Hosted operations must use the IMAP authority configured by the server. */
+export function isPinnedImapHost(host: string, port: number) {
+  return host.toLowerCase() === env.DEFAULT_IMAP_HOST?.toLowerCase() && port === env.DEFAULT_IMAP_PORT;
 }
 
 export function mailHostingPlacement() {

@@ -81,3 +81,38 @@ it("attaches a funded VM as one customer Apps destination and rejects another wo
     namespace: order!.billingNamespace, workspaceId: "vm-funded", resources: { cpuCores: 2, memoryMb: 4096, diskMb: 128000 },
   });
 });
+
+it("enforces the same organization on sender ownership and recipient reservations", async () => {
+  const repo = repos.managedMail;
+  const owner = "mail-plan-owner", other = "mail-plan-neighbor";
+  await connection.db.insert(schema.organization).values([owner, other].map(id => ({ id, name: id })));
+  const serviceId = "private-mail-service";
+  await repo.claim({ id: serviceId, organizationId: owner, engine: "private-engine", hostname: "mail.owner.test", placement: "dedicated" });
+  const sender = { serviceId, domain: "owner.test", providerId: "sender" };
+  const message = { serviceId, requestId: "send", payloadHash: "message", recipients: 1 };
+  await expect(repo.reserveSender({ ...sender, organizationId: other })).rejects.toThrow();
+  await expect(repo.reserveSubmission({ ...message, organizationId: other })).rejects.toThrow();
+  await repo.reserveSender({ ...sender, organizationId: owner });
+  await repo.reserveSubmission({ ...message, organizationId: owner });
+  await repo.updateSubmission(owner, message.requestId, { receiptId: "receipt" });
+  await repo.settleReceipt(owner, "receipt", "released");
+  await repo.settleReceipt(owner, "receipt", "pending");
+  await repo.settleReceipt(owner, "receipt", "accepted");
+  expect((await repo.submission(owner, message.requestId))?.status).toBe("released");
+  await connection.db.delete(schema.organization).where(eq(schema.organization.id, owner));
+  expect(await repo.senderBindings(owner)).toEqual([]);
+  expect(await repo.submission(owner, message.requestId)).toBeUndefined();
+});
+
+it("cannot retain a recovery copy after settling a reservation or attaching a receipt", async () => {
+  const repo = repos.managedMail;
+  const org = "replay-workspace";
+  await connection.db.insert(schema.organization).values({ id: org, name: org });
+  const message = { organizationId: org, requestId: "encrypted", payloadHash: "hash", recipients: 1, replayEncrypted: "sealed", replayExpiresAt: new Date(Date.now() + 60000) };
+  await repo.reserveSubmission(message);
+  for (const patch of [{ status: "released" }, { status: "accepted" }, { receiptId: "receipt" }] as const)
+    await expect(repo.updateSubmission(org, "encrypted", patch)).rejects.toThrow();
+  expect(await repo.submission(org, "encrypted")).toMatchObject({ ...message, status: "pending", receiptId: null });
+  await repo.updateSubmission(org, "encrypted", { status: "accepted", receiptId: "receipt", replayEncrypted: null, replayExpiresAt: null });
+  expect(await repo.submission(org, "encrypted")).toMatchObject({ status: "accepted", receiptId: "receipt", replayEncrypted: null, replayExpiresAt: null });
+});

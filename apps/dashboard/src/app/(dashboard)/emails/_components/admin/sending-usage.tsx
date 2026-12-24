@@ -8,12 +8,14 @@ import { OverviewStatCard } from "@/components/shared/OverviewStatCard";
 import { Button } from "@/components/ui/button";
 import { useScopedResource } from "@/hooks/use-scoped-resource";
 import { managedMailApi } from "@/lib/api/managed-mail";
+import { useSendingApi } from "../mail-sending-context";
 
 type SendingUsage = Awaited<ReturnType<typeof managedMailApi.usage>>;
 
 export function useSendingUsage(enabled: boolean) {
+  const sendingApi = useSendingApi();
   return useScopedResource(
-    useCallback(() => (enabled ? managedMailApi.usage() : Promise.resolve(null)), [enabled]),
+    useCallback(() => (enabled ? sendingApi.usage() : Promise.resolve(null)), [sendingApi, enabled]),
   );
 }
 
@@ -103,7 +105,7 @@ export function SendingQuotaCard({
   return (
     <OverviewStatCard
       label={c.monthlySending}
-      hint={compact && !loading && breakdown}
+      hint={!loading && <>{compact && breakdown}<span className="block">{c.attachmentCost}</span></>}
       icon={<Icon name="send" />}
       loading={loading}
       value={number(used)}

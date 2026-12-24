@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { senderDisplayNameSchema } from "../lib/schemas";
 import { withImap } from "../lib/imap";
-import { getThread, resolveMessageUids } from "../lib/imap-driver";
+import { getThread, resolveMessageUids, type GetThreadOptions } from "../lib/imap-driver";
 import { mailboxAuth, type MailboxCredentials } from "./identity";
-import { requireMailboxSender, mailHeader, mailAttachment } from "./messages";
+import { mailboxFromAddress, mailHeader, mailAttachment } from "./messages";
 import { composeRfc822, decodeAttachments } from "../lib/smtp";
 
 const DRAFTS = "Drafts";
@@ -30,7 +31,8 @@ export const draftInput = z.object({
   body: z.string().max(256_000).optional(),
   message: z.string().max(256_000).optional(),
   threadId: z.string().nullable().optional(),
-  fromEmail: z.string().nullable().optional(),
+  fromEmail: mailHeader.nullable().optional(),
+  fromName: senderDisplayNameSchema.optional(),
   inReplyTo: mailHeader.optional(),
   references: z.array(mailHeader).max(100).optional(),
   attachments: z.array(mailAttachment).max(100).optional(),
@@ -89,10 +91,12 @@ export async function listDrafts(
   });
 }
 
-export async function getDraft(mailbox: MailboxCredentials, input: { id: string }) {
-  const thread = await getThread(mailboxAuth(mailbox).imap, input.id, "drafts", undefined, {
-    includeAttachmentBytes: true,
-  });
+export async function getDraft(
+  mailbox: MailboxCredentials,
+  input: { id: string },
+  options: GetThreadOptions = { includeAttachmentBytes: true },
+) {
+  const thread = await getThread(mailboxAuth(mailbox).imap, input.id, "drafts", undefined, options);
   if (!thread || !thread.latest) return null;
   const msg = thread.latest;
   const flatten = (arr: Array<{ email?: string }> | undefined) =>
@@ -100,6 +104,9 @@ export async function getDraft(mailbox: MailboxCredentials, input: { id: string 
   return {
     id: input.id,
     subject: msg.subject,
+    fromName: msg.sender.email.toLowerCase() === mailbox.email.toLowerCase() ? msg.sender.name ?? "" : undefined,
+    inReplyTo: msg.inReplyTo,
+    references: msg.references?.split(/\s+/).filter(Boolean),
     content: msg.decodedBody ?? msg.body ?? "",
     to: flatten(msg.to),
     cc: flatten(msg.cc),
@@ -109,7 +116,7 @@ export async function getDraft(mailbox: MailboxCredentials, input: { id: string 
 }
 
 export async function createDraft(mailbox: MailboxCredentials, input: z.infer<typeof draftInput>) {
-  const from = input.fromEmail || mailbox.email;
+  const from = mailboxFromAddress(mailbox, input.fromEmail, input.fromName);
   const toList = normalizeRecipientList(input.to);
   const ccList = normalizeRecipientList(input.cc);
   const bccList = normalizeRecipientList(input.bcc);
@@ -131,7 +138,6 @@ export async function createDraft(mailbox: MailboxCredentials, input: z.infer<ty
       ? input.id
       : `<${Date.now()}.${Math.random().toString(36).slice(2, 12)}@${fromDomain}>`;
 
-  requireMailboxSender(input.fromEmail, mailbox.email);
   const rfc822 = await composeRfc822({
     from,
     to: toList,

@@ -7,6 +7,7 @@ import { interpolate, useI18n } from "@/components/i18n-provider";
 import { Button } from "@/components/ui/button";
 import { useScopedMutation } from "@/hooks/use-scoped-resource";
 import { managedMailApi } from "@/lib/api/managed-mail";
+import { useSendingApi } from "../mail-sending-context";
 import { usePlatform } from "@/context/PlatformContext";
 import { DisclosureSummary } from "@/components/ui/DisclosureSummary";
 import { DataTable, RowActionsMenu } from "./_shared/data-table";
@@ -26,11 +27,13 @@ export function MailApiKeys({ domain, domainId, keys, loading, canCreate, onChan
   onChanged(): void;
   refreshAction: ReactNode;
 }) {
+  const sendingApi = useSendingApi();
   const { t, locale } = useI18n();
   const c = t.emails.cloudClient;
   const [issued, setIssued] = useState<IssuedKey | null>(null);
   const { busy, error, execute } = useScopedMutation();
-  const visibleKeys = domainId ? keys?.data.filter(key => key.domainId === domainId) : keys?.data;
+  // Relay credentials span the plan and must remain revocable from any domain.
+  const visibleKeys = keys?.data.filter(key => key.domainId === domainId || (key.smtp && key.domainId === null));
 
   const dates = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
   function date(value?: string | null) {
@@ -39,7 +42,7 @@ export function MailApiKeys({ domain, domainId, keys, loading, canCreate, onChan
 
   async function create() {
     if (!canCreate || domain?.state !== "ready") return;
-    const result = await execute(() => managedMailApi.issueKey(domain.id));
+    const result = await execute(() => sendingApi.issueKey(domain.id));
     if (result) {
       setIssued(result);
       onChanged();
@@ -81,7 +84,7 @@ export function MailApiKeys({ domain, domainId, keys, loading, canCreate, onChan
           ]}
           rowActions={key => <RowActionsMenu label={interpolate(t.emailsAdmin.shared.rowActions, { name: key.prefix })}
             actions={[{ id: "revoke", label: t.settings.tokens.revoke, variant: "danger", icon: <Icon name="trash" className="size-4" />, disabled: busy,
-              onClick: () => void execute(async () => { await managedMailApi.revoke(key.id); onChanged(); }),
+              onClick: () => void execute(async () => { await sendingApi.revoke(key.id); onChanged(); }),
             }]} />} />
       ) : (
         <div className="flex items-center gap-3 rounded-xl bg-card p-4">
@@ -105,7 +108,7 @@ export function MailApiQuickstart({ domain }: { domain?: string }) {
   const endpoint = getCloudApiOrigin(cloudApiUrl) + "/api" + MAIL_SEND_PATH;
   const docs = getMarketingOrigin(cloudAuthUrl) + "/docs/api/mail";
   const payload = JSON.stringify({
-    from: "hello@" + (domain ?? "example.com"), to: ["reader@example.org"],
+    from: "hello@" + (domain ?? "example.com"), fromName: "Acme", to: ["reader@example.org"],
     subject: "Hello", text: "Hello from OpenShip Mail.", idempotencyKey: "hello-001",
   }, null, 2);
   const request = [
@@ -166,7 +169,7 @@ function IssuedKeyDialog({ credential, onClose }: { credential: IssuedKey; onClo
   return null;
 }
 
-function CredentialValue({ label, value }: { label: string; value: string }) {
+export function CredentialValue({ label, value, showCopyLabel }: { label: string; value: string; showCopyLabel?: boolean }) {
   const { t } = useI18n();
   const [revealed, setRevealed] = useState(false);
   const toggle = revealed ? t.emailsAdmin.mailboxes.create.hide : t.emailsAdmin.mailboxes.create.show;
@@ -181,13 +184,13 @@ function CredentialValue({ label, value }: { label: string; value: string }) {
           title={toggle} aria-label={toggle + " · " + label} aria-pressed={revealed} onClick={() => setRevealed(!revealed)}>
           <Icon name={revealed ? "eye-off" : "eye"} />
         </Button>
-        <MailCopyButton value={value} label={t.settings.common.copy + " · " + label} />
+        <MailCopyButton value={value} label={showCopyLabel ? t.settings.common.copy : t.settings.common.copy + " · " + label} showLabel={showCopyLabel} />
       </div>
     </div>
   );
 }
 
-function MailCopyButton({ value, label, showLabel }: { value: string; label: string; showLabel?: boolean }) {
+export function MailCopyButton({ value, label, showLabel }: { value: string; label: string; showLabel?: boolean }) {
   const { t } = useI18n();
   const [feedback, setFeedback] = useState<"copied" | "error" | null>(null);
   const message = feedback === "copied" ? t.settings.common.copied : feedback === "error" ? t.settings.accountSecurity.copyFailed : "";

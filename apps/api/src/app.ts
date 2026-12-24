@@ -61,6 +61,7 @@ import { billingPlansRoutes } from "./modules/billing/billing.routes";
 import { webhookRoutes } from "./modules/webhooks/webhook.routes";
 import { healthRoutes } from "./modules/health/health.routes";
 import { githubRoutes } from "./modules/github";
+import { giteaWebhookProvider } from "./modules/gitea/gitea.webhook";
 import { gitlabWebhookProvider } from "./modules/gitlab/gitlab.webhook";
 import { registerWebhookProvider } from "@repo/platform/engine/modules/webhooks/webhook.service";
 import { gitRoutes } from "./modules/git/git.routes";
@@ -228,6 +229,7 @@ app.route("/api/credentials", credentialRoutes);
 app.route("/api/webhooks", webhookRoutes);
 app.route("/api/github", githubRoutes);
 registerWebhookProvider(gitlabWebhookProvider);
+registerWebhookProvider(giteaWebhookProvider);
 app.route("/api/git", gitRoutes);
 app.route("/api/analytics", analyticsRoutes);
 app.route("/api/settings", settingsRoutes);
@@ -348,8 +350,8 @@ setupWebSocket(app);
 
 // Host resources resolve their own connection; machine-local setup remains self-hosted.
 {
-  const { serverResourceRoutes } = await import("./modules/system/server-resource.routes");
-  app.route("/api/system", serverResourceRoutes);
+  const { mountSystemRoutes } = await import("./modules/system/mount-system-routes");
+  await mountSystemRoutes(app);
   const { terminalRoutes } = await import("./modules/terminal/terminal.routes");
   app.route("/api/terminal", terminalRoutes);
   const { migrationRoutes } = await import("./modules/migration/migration.routes");
@@ -363,8 +365,6 @@ const { managedMailRoutes } = await import("./modules/managed-mail/managed-mail.
 app.route("/api/mail", managedMailRoutes);
 
 if (env.CLOUD_MODE) {
-  const { connectedServerRoutes } = await import("./modules/system/connected-server.routes");
-  app.route("/api/system", connectedServerRoutes);
   const { diagnosticsRoutes } = await import("./modules/diagnostics/diagnostics.routes");
   app.route("/api/diagnostics", diagnosticsRoutes);
   const { cloudSupportRoutes } = await import("./modules/cloud-support/cloud-support.routes");
@@ -375,22 +375,13 @@ if (env.CLOUD_MODE) {
   const { billingSaasRoutes } = await import("./modules/billing/billing.routes");
   app.route("/api/billing", billingSaasRoutes);
 } else {
-  /**
-   * System routes - filesystem browse, instance setup, user provisioning.
-   *
-   * Dynamic import: in cloud mode these modules are NEVER loaded into the
-   * process. The filesystem controller (node:fs), setup controller
-   * (admin user creation), and all their dependencies don't exist in
-   * the cloud runtime - not just "protected", but fully absent.
-   */
+  // Instance administration and handoff are available only on self-hosted controllers.
   const { instanceRoutes } = await import("./modules/system/instance/instance.routes");
   app.route("/api/system/instance", instanceRoutes);
   if (process.env.OPENSHIP_API_ONLY === "true") {
     const { instanceAccessPages } = await import("./modules/system/instance/access-page");
     app.route("/", instanceAccessPages);
   }
-  const { systemRoutes } = await import("./modules/system/system.routes");
-  app.route("/api/system", systemRoutes);
 
   /** Mail server setup - self-hosted iRedMail wizard */
   const { mailRoutes } = await import("./modules/mail/mail.routes");
@@ -445,10 +436,12 @@ async function startControllerBackground(): Promise<void> {
         // process is gone. Complete reconciliation BEFORE starting the runner: a
         // fire-and-forget sweep can otherwise terminalize a backup/deploy/restore
         // that the new process has already claimed.
+        const { recoverDeploymentsAfterRestart } =
+          await import("@repo/platform/engine/modules/deployments/deployment-recovery");
         const [runs, restores, deployments] = await Promise.all([
           repos.backupRun.sweepStaleRuns("API restart while backup in flight"),
           repos.backupRestore.sweepStaleRestores("API restart while restore in flight"),
-          repos.deployment.sweepStaleInFlight(
+          recoverDeploymentsAfterRestart(
             "Interrupted by a server restart — redeploy to try again.",
           ),
         ]);

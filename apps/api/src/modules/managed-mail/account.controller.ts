@@ -1,23 +1,26 @@
+import { guardMailboxSmtpRemoval } from "@repo/platform/engine/modules/managed-mail/mailbox-smtp";
+import { sendingOwner } from "@repo/platform/engine/modules/managed-mail/sending-owner";
 import { mailRoutePath, mailAccountStatus, mailRequestDomains, readMailRequestBody } from "../mail/account-path";
 import type { Context } from "hono";
 import {
   engineRequest,
+  hostedMailboxScope,
   type MailTarget,
 } from "@repo/platform/engine/modules/managed-mail/engine-client";
 import { managedInboxMx } from "@repo/contracts/managed-mail";
-import { planMailDomainDns, applyMailDomainDns } from "../mail/admin/domain-dns-provider.service";
-import { checkMx } from "../mail/admin/dns-scan.service";
+import { configureMailDomainDns, type MailDnsReview } from "../mail/admin/domain-dns-provider.service";
+import { checkAaaa, checkMx } from "../mail/admin/dns-scan.service";
 import { verifySenderOwnership } from "@repo/platform/engine/modules/managed-mail/sending";
 import { permission } from "../../lib/permission";
 import { verifyMailDomainOwnership } from "../mail/domain-proof";
-import { AppError, PRICING } from "@repo/core";
+import { mailEntitlementLimits } from "@repo/platform/engine/modules/managed-mail/billing";
+import { AppError } from "@repo/core";
 import {
   managedMailboxCapacity,
   type MailDomainDnsSchema,
 } from "@repo/contracts";
 import { createProvisionLock } from "@repo/platform/engine/lib/provision-lock";
 import { requireMailEntitlement } from "@repo/platform/engine/modules/managed-mail/service";
-import { PLATFORM_LOCAL_PART } from "@repo/platform/engine/modules/mail/admin/platform-mailbox.service";
 import { validateMailDomain } from "@repo/platform/engine/modules/mail/mail-domain";
 import { getRequestContext } from "../../lib/request-context";
 
@@ -31,7 +34,9 @@ function limit(message: string): never {
   throw new AppError(message, 409, "MAIL_PLAN_LIMIT");
 }
 
-export async function managedAccount(c: Context, pattern: string, engine: MailTarget) {
+export async function managedAccount(
+  c: Context, pattern: string, engine: MailTarget, dnsReview?: MailDnsReview,
+) {
   const ctx = getRequestContext(c);
   const method = c.req.method;
   const serverId = c.req.param("serverId")!;
@@ -44,7 +49,7 @@ export async function managedAccount(c: Context, pattern: string, engine: MailTa
   const publicDns = ({ domain, acknowledgedAt, createdAt }: DomainDns): DomainDns => ({
     domain, records: { mx: inboxMx(domain) }, acknowledgedAt, createdAt,
   });
-  const primary = engine.hostname.toLowerCase().replace(/^mail\./, "");
+  const { primary, ownsPrimary, reservedAddresses } = hostedMailboxScope(engine);
   const query = new URLSearchParams();
   for (const key of ["domain", "hard", "cascade"]) {
     const value = c.req.query(key);
@@ -56,7 +61,6 @@ export async function managedAccount(c: Context, pattern: string, engine: MailTa
       ? await readMailRequestBody(c)
       : undefined;
   const requestedDomains = mailRequestDomains(c, body);
-  const ownsPrimary = !engine.tenant && engine.customerDomain === primary;
   if ((!ownsPrimary && requestedDomains.includes(primary)) || new Set(requestedDomains).size > 1) notFound();
   const domain = requestedDomains[0] ?? "";
   async function readDomainDns() {
@@ -65,8 +69,7 @@ export async function managedAccount(c: Context, pattern: string, engine: MailTa
     return publicDns(row);
   }
 
-  const reservedAddress = (address: string) =>
-    address === `postmaster@${primary}` || address === `${PLATFORM_LOCAL_PART}@${primary}`;
+  const reservedAddress = (address: string) => reservedAddresses.includes(address);
   if (ownsPrimary && domain === primary) {
     // The installation's domain and operator mailboxes are permanent infrastructure.
     const email = c.req.param("email")?.toLowerCase() ?? String(body?.localPart ?? "").trim().toLowerCase() + "@" + primary;
@@ -87,7 +90,11 @@ export async function managedAccount(c: Context, pattern: string, engine: MailTa
   if (method === "GET") {
     if (path === root + "/stats") {
       const statsQuery = new URLSearchParams();
-      if (!ownsPrimary) statsQuery.set("excludeDomain", primary);
+      if (ownsPrimary) {
+        for (const address of reservedAddresses) statsQuery.append("excludeMailbox", address);
+      } else {
+        statsQuery.set("excludeDomain", primary);
+      }
       if (c.req.query("inbox") === "1") statsQuery.set("inbox", "1");
       return c.json(await engineRequest<object>(engine, statsQuery.size ? path + "?" + statsQuery : path));
     }
@@ -105,18 +112,28 @@ export async function managedAccount(c: Context, pattern: string, engine: MailTa
       throw new AppError("Select a customer domain first.", 400);
     if (path === root + "/dns-scan") {
       if (!(await domains()).some(item => item.domain === domain)) notFound();
-      const check = await checkMx(domain, inboxMx(domain), "hosted");
-      return c.json({ domain, scannedAt: Date.now(), checks: check ? [check] : [] });
+      const checks = await Promise.all([
+        checkMx(domain, inboxMx(domain), "hosted"),
+        ownsPrimary && domain === primary && engine.customerIpv6
+          ? checkAaaa(domain, { value: engine.customerIpv6 }, "hosted")
+          : null,
+      ]);
+      return c.json({ domain, scannedAt: Date.now(), checks: checks.filter(Boolean) });
     }
   }
 
   const execute = async () => {
-    if (pattern.endsWith("/dns/plan") || pattern.endsWith("/dns/apply")) {
+    if ((method === "DELETE" || (method === "PATCH" && body?.active === false)) &&
+        (pattern.endsWith("/mailboxes/:email") || pattern.endsWith("/domains/:domain"))) {
+      // Authorize this inbox domain on the worker before inspecting its credentials.
+      if (!(await domains()).some(item => item.domain === domain)) notFound();
+      await guardMailboxSmtpRemoval(ctx.organizationId, serverId, domain, c.req.param("email")?.trim().toLowerCase());
+    }
+    if (dnsReview) {
       if (method !== "GET") await requireMailEntitlement(ctx.organizationId, serverId);
       const dnsPath = root + "/domains/" + encodeURIComponent(domain) + "/dns";
-      const action = method === "GET" ? planMailDomainDns : applyMailDomainDns;
       return {
-        data: await action(ctx.organizationId, serverId, domain, {
+        data: await configureMailDomainDns({ ...dnsReview, serverId }, domain, {
           read: readDomainDns,
           acknowledge: () => engineRequest(engine, dnsPath + "/acknowledge", "POST"),
         }),
@@ -131,7 +148,7 @@ export async function managedAccount(c: Context, pattern: string, engine: MailTa
     }
     if (method !== "GET" && method !== "DELETE") {
       const grant = await requireMailEntitlement(ctx.organizationId, serverId);
-      const plan = PRICING.mail.plans[grant.plan];
+      const plan = mailEntitlementLimits(grant);
       const limits = managedMailboxCapacity(plan, grant.dedicated, engine);
       const creatingDomain = method === "POST" && path === root + "/domains";
       if (creatingDomain || (method === "PATCH" && pattern.endsWith("/domains/:domain"))) {
@@ -146,14 +163,14 @@ export async function managedAccount(c: Context, pattern: string, engine: MailTa
         validateMailDomain(domain);
         const currentDomains = await domains();
         const owned = currentDomains.find(item => item.domain === domain);
-        if (!owned && currentDomains.length >= (grant.allowance?.domains ?? plan.domains))
-          limit("Your plan’s domain allowance is full.");
+        if (!owned && currentDomains.length >= plan.domains)
+          throw new AppError("Your plan’s domain allowance is full.", 409, "MAIL_INBOX_DOMAIN_LIMIT");
         const { senderId, ...settings } = body ?? {};
         const input = { ...settings, domain, createPostmaster: false };
         if (senderId !== undefined) {
           if (typeof senderId !== "string") throw new AppError("Invalid sender domain.", 400);
           await permission.assert(ctx, { resourceType: "billing", resourceId: "*", action: "admin" });
-          await verifySenderOwnership(ctx.organizationId, senderId, domain);
+          await verifySenderOwnership(await sendingOwner(ctx.organizationId, serverId), senderId, domain);
           if (owned) return { domain: owned };
           if (engine.tenant) return engine.createVerifiedDomain(input);
         } else {
@@ -179,7 +196,7 @@ export async function managedAccount(c: Context, pattern: string, engine: MailTa
           )
         ).flatMap((item) => item.mailboxes).filter(box => !reservedAddress(box.username));
         if (method === "POST" && limits.mailboxes !== null && boxes.length >= limits.mailboxes)
-          limit("Your plan’s mailbox allowance is full.");
+          throw new AppError("Your plan’s mailbox allowance is full.", 409, "MAIL_MAILBOX_LIMIT");
         const others = boxes.filter((box) => box.username !== c.req.param("email")?.toLowerCase());
         const available =
           limits.storageMB -

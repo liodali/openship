@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   findBuildSessionByDeploymentId: vi.fn(),
@@ -66,6 +66,7 @@ vi.mock("@repo/db", () => ({
     cloudBuildActivity: { cancelReservation: mocks.cancelReservation },
     cloudDockerWorkspace: { find: (...args: unknown[]) => mocks.findCloudDockerBinding(...args) },
     deployment: {
+      pinExternalSecrets: async (_id: string, _org: string, pins: unknown[]) => pins,
       setVerification: vi.fn(async () => true),
       setContainerId: vi.fn(async () => undefined),
       listPendingRoleHandovers: async () => [],
@@ -92,7 +93,12 @@ vi.mock("@repo/db", () => ({
       listByProject: vi.fn(async () => []),
       remove: vi.fn(async () => undefined),
     },
-    project: { findById: mocks.findProjectById, update: vi.fn(async () => undefined), getEnvMap: vi.fn(async () => ({})) },
+    project: {
+      findById: mocks.findProjectById,
+      update: vi.fn(async () => undefined),
+      getEnvMap: vi.fn(async () => ({})),
+      listEnvironmentKeys: vi.fn(async () => []),
+    },
   },
 }));
 
@@ -223,6 +229,15 @@ vi.mock("@repo/platform/engine/modules/deployments/compose/index", () => ({
   shouldUseProjectServicePipeline: vi.fn(async () => false),
 }));
 
+// Only the executor's gate on the guard is under test here; the guard's own
+// approval cryptography (fingerprints, handover images) is exercised by the
+// updates suites. Stubbing it lets the replay-exclusion tests drive a
+// security refresh through the real executor entry point.
+vi.mock("@repo/platform/engine/modules/updates/security-refresh-guard", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@repo/platform/engine/modules/updates/security-refresh-guard")>(),
+  assertSecurityRefreshConfiguration: vi.fn(async () => undefined),
+}));
+
 vi.mock("@repo/platform/engine/modules/backups/triggers/pre-deploy", () => ({
   firePreDeployBackups: vi.fn(async () => ({ enqueued: 0, completed: 0 })),
 }));
@@ -230,6 +245,7 @@ vi.mock("@repo/platform/engine/modules/backups/triggers/pre-deploy", () => ({
 vi.mock("@repo/platform/engine/modules/deployments/deployment-lifecycle", () => ({
   beginBuildTiming: vi.fn(),
   completeBuildTiming: vi.fn(),
+  recordBuildPhase: vi.fn(async () => {}),
   onFailure: (...args: unknown[]) => mocks.onFailure(...args),
   onSuccess: (...args: unknown[]) => mocks.onSuccess(...args),
   onCancelled: (...args: unknown[]) => mocks.onCancelled(...args),
@@ -343,6 +359,9 @@ import { env } from "@repo/platform/engine/config/index";
 import { platform } from "@repo/platform/engine/lib/platform-config";
 import { resolveDeploymentPlatform, resolveDeploymentRuntime } from "@repo/platform/engine/lib/deployment-runtime";
 import { runDeployPipeline as runRealDeployPipeline } from "../../../../../packages/adapters/src/runtime/deploy-pipeline";
+import { executeRuntimeRelease, type RuntimeReleaseStages } from "@repo/platform/engine/modules/deployments/runtime-release/execute";
+import { publishRuntimeRelease } from "@repo/platform/engine/modules/deployments/runtime-release/deploy";
+import { auditPorts } from "@repo/platform/engine/modules/deployments/port-audit.service";
 import { verifyDeployedContainers } from "@repo/platform/engine/modules/deployments/stability-audit.service";
 import {
   buildProjectRouteDomains,
@@ -371,7 +390,7 @@ function runtime() {
     capabilities: new Set(["prebuiltImage", "deploy", "containerIp", "releaseCommand"]),
     supports(capability: string): boolean {
       return capability === "prebuiltImage" || capability === "deploy" || capability === "containerIp" || capability === "releaseCommand" ||
-        (capability === "dockerHost" && this.name === "docker") ||
+        ((capability === "dockerHost" || capability === "stabilityProbe") && this.name === "docker") ||
         (capability === "clusterStatus" && ["kubernetes", "swarm"].includes(this.name));
     },
     prepareImage: (...args: unknown[]) => mocks.prepareImage(...args),
@@ -565,6 +584,52 @@ describe("single-app prebuilt release-image pipeline", () => {
       usesManagedRouting: true,
     } as never;
     vi.mocked(resolveDeploymentPlatform).mockResolvedValue(resolvedPlatform);
+  });
+
+  it.each([undefined, "server", "local", "cloud", "cluster"])(
+    "passes the frozen %s destination through to the existing runtime resolver",
+    async deployTarget => {
+      const meta = { ...snapshot(), ...(deployTarget && { deployTarget }) };
+      await run(deployment({ meta }));
+      await drainDeploymentExecutions();
+      expect(resolveDeploymentPlatform).toHaveBeenCalledWith(
+        expect.objectContaining(meta),
+        expect.objectContaining({ organizationId: "org-1" }),
+      );
+      expect(mocks.onSuccess).toHaveBeenCalledOnce();
+      expect(mocks.deploy).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("settles an unknown target before backups or runtime work", async () => {
+    await run(deployment({ meta: { ...snapshot(), deployTarget: "unregistered" } }));
+    await drainDeploymentExecutions();
+    expect(mocks.updateDeploymentStatus).toHaveBeenCalledWith(
+      "deployment-1", "failed", { errorMessage: "Unsupported deployment target." },
+    );
+    expect(firePreDeployBackups).not.toHaveBeenCalled();
+    expect(resolveDeploymentPlatform).not.toHaveBeenCalled();
+    expect(mocks.acknowledgeBuildExecutionFinished).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("hands the selected artifact to publication (prebuilt: %s)", async prebuilt => {
+    const produced = `registry.example/app@sha256:${"a".repeat(64)}`;
+    const build = vi.fn<RuntimeReleaseStages["build"]>(async ({ ctx }) => ({
+      sessionId: ctx.buildSessionId, status: "deploying", imageRef: produced, artifactOwned: false,
+    }));
+    const dep = prebuilt ? deployment() : deployment({
+      meta: { ...snapshot(), source: "git", build: "dockerfile", releaseImageRef: undefined },
+    });
+    await executeRuntimeRelease({
+      project: project(), dep, buildSessionId: "build-session-1",
+      cancellationSignal: new AbortController().signal, initialLogs: [], onBuildFinished: async () => {},
+    }, { build, publish: publishRuntimeRelease });
+    expect(build).toHaveBeenCalledTimes(prebuilt ? 0 : 1);
+    expect(mocks.prepareImage).toHaveBeenCalledTimes(prebuilt ? 1 : 0);
+    expect(mocks.deploy).toHaveBeenCalledWith(
+      expect.objectContaining({ imageRef: prebuilt ? RESOLVED_IMAGE : produced }), expect.anything(),
+    );
+    expect(mocks.onSuccess).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("routes a hostname verified during the first build and surfaces edge failures (write fails: %s, #1281)", async (writeFails) => {
@@ -1061,6 +1126,36 @@ describe("single-app prebuilt release-image pipeline", () => {
     }));
   });
 
+  it.each([
+    ["local", "container-ip"],
+    ["server", "container-ip"],
+    ["local", "loopback-port"],
+    ["server", "loopback-port"],
+  ] as const)("keeps the previous release on a failed %s Docker startup (%s)", async (target, routeStrategy) => {
+    const previous = deployment({ id: "previous-deployment", containerId: "old-container", status: "ready" });
+    const next = deployment();
+    mocks.findDeploymentById.mockImplementation(async id => id === previous.id ? previous : next);
+    resolvedPlatform.effectiveTarget = target as never;
+    vi.mocked(resolveDeploymentRuntime).mockResolvedValue({ runtime: resolvedRuntime } as never);
+    vi.mocked(verifyDeployedContainers).mockResolvedValueOnce([
+      { verdict: { ok: false }, detail: "container is restarting" } as never,
+    ]);
+    mocks.runDeployPipeline.mockImplementationOnce(runRealDeployPipeline);
+    await kickoffBuild(project({ activeDeploymentId: previous.id, routeStrategy }), next);
+    await drainDeploymentExecutions();
+    expect(mocks.onFailure).toHaveBeenCalledOnce();
+    expect(mocks.onSuccess).not.toHaveBeenCalled();
+    expect(mocks.destroy).toHaveBeenCalledWith("container-1");
+    expect(mocks.destroy).not.toHaveBeenCalledWith("old-container");
+    if (routeStrategy === "loopback-port") {
+      expect(mocks.stop).toHaveBeenCalledWith("old-container");
+      expect(mocks.start).toHaveBeenCalledWith("old-container");
+    } else {
+      expect(mocks.stop).not.toHaveBeenCalledWith("old-container");
+    }
+    expect(repos.deployment.setVerification).not.toHaveBeenCalled();
+  });
+
   it.each(["local", "server", "cloud"])("retires the old Docker container after a successful %s swap with snapshots enabled", async target => {
     const previous = deployment({ id: "previous-deployment", containerId: "old-container", status: "ready" });
     const next = deployment();
@@ -1129,19 +1224,52 @@ describe("single-app prebuilt release-image pipeline", () => {
     expect(mocks.reportPipelineError).not.toHaveBeenCalled();
   });
 
-  it("skips commands for an unpinned rollback rebuilt from source on Bare", async () => {
+  function bareRollback(commitSha: string | null) {
     resolvedRuntime.name = "bare";
+    return deployment({ trigger: "rollback", commitSha, meta: {
+      ...snapshot(), source: "git", build: "none", runtimeMode: "bare", releaseImageRef: undefined,
+      releaseCommands: ["migrate"],
+    } });
+  }
+
+  it("rebuilds the recorded rollback commit on Bare without running release commands", async () => {
+    const commitSha = "a".repeat(40);
     mocks.build.mockResolvedValueOnce({
       status: "deploying", imageRef: "/opt/openship/.builds/candidate", durationMs: 1,
     });
-    await run(deployment({ trigger: "rollback", meta: {
-      ...snapshot(), source: "git", build: "none", runtimeMode: "bare", releaseImageRef: undefined,
-      releaseCommands: ["migrate"],
-    } }));
-    await vi.waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledOnce());
-    await waitForDeploymentQuiescence("deployment-1", "project-1");
+    await run(bareRollback(commitSha));
+    await drainDeploymentExecutions();
+    expect(mocks.onSuccess).toHaveBeenCalledOnce();
     expect(mocks.build).toHaveBeenCalledOnce();
+    expect(mocks.build.mock.calls[0]?.[0].commitSha).toBe(commitSha);
     expect(mocks.runReleaseCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses to rebuild branch HEAD on Bare without a recorded rollback commit", async () => {
+    await run(bareRollback(null));
+    await drainDeploymentExecutions();
+    expect(mocks.reportPipelineError.mock.calls[0]?.[1]).toMatch(/no commit/);
+    expect(mocks.resolveBuildGitToken).not.toHaveBeenCalled();
+    expect(mocks.build).not.toHaveBeenCalled();
+    expect(mocks.runReleaseCommand).not.toHaveBeenCalled();
+    expect(mocks.deploy).not.toHaveBeenCalled();
+  });
+
+  it("stops an artifact-only rollback if the worker discovers a service that needs Git", async () => {
+    vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+    vi.mocked(resolveProjectServicePreflightServices).mockResolvedValue([
+      { name: "worker", build: "./worker", kind: "compose", enabled: true },
+    ] as never);
+    await run(deployment({ trigger: "rollback", commitSha: "a".repeat(40), meta: {
+      ...snapshot(), source: "git", build: "dockerfile", releaseImageRef: undefined,
+      serviceDeploymentMode: "services", handoverAppImage: RESOLVED_IMAGE,
+    } }));
+    await drainDeploymentExecutions();
+    expect(mocks.reportPipelineError.mock.calls[0]?.[1]).toMatch(/requires repository access/);
+    expect(mocks.resolveBuildGitToken).not.toHaveBeenCalled();
+    expect(mocks.build).not.toHaveBeenCalled();
+    expect(executeComposePipeline).not.toHaveBeenCalled();
+    expect(mocks.deploy).not.toHaveBeenCalled();
   });
 
   it("does not mistake a pinned artifact on a normal deployment for rollback", async () => {
@@ -1223,6 +1351,178 @@ describe("single-app prebuilt release-image pipeline", () => {
     expect(executeComposePipeline).not.toHaveBeenCalled();
     expect(mocks.build).not.toHaveBeenCalled();
     expect(mocks.deploy).not.toHaveBeenCalled();
+  });
+
+  // Fork #47 regression, through the real executor entry point: the admission
+  // snapshot freezes every compose row of the project, but a deployment scoped
+  // to targetServiceIds must replay only its own rows — replaying a sibling's
+  // row would overwrite whatever was saved to it after admission.
+  describe("compose snapshot replay scoping", () => {
+    // Stateful service table: syncFromCompose applies the payload to the
+    // stored rows (upsert by name; removeMissing:false never deletes) and
+    // listByProject reads them back — the contract the executor's scoping
+    // relies on when it resolves target ids to names.
+    function useServiceTable(rows: Array<Record<string, unknown>>) {
+      const stored = rows.map(row => ({ ...row }));
+      vi.mocked(repos.service.listByProject).mockImplementation(
+        async () => stored.map(row => ({ ...row })) as never,
+      );
+      vi.mocked(repos.service.syncFromCompose).mockImplementation(
+        async (...args: unknown[]) => {
+          const payload = args[1] as Array<Record<string, unknown>>;
+          for (const incoming of payload) {
+            const row = stored.find(r => r.name === incoming.name);
+            if (row) Object.assign(row, incoming);
+          }
+          return stored as never;
+        },
+      );
+      return stored;
+    }
+
+    function serviceRow(name: string, image: string) {
+      return {
+        id: `svc-${name}`, name, kind: "compose", enabled: true,
+        projectId: "project-1", image, ports: [], environment: {} as Record<string, string>,
+        volumes: [], dependsOn: [],
+      };
+    }
+
+    function admissionRow(name: string, image: string, environment: Record<string, string> = {}) {
+      return { name, image, ports: [], dependsOn: [], environment, volumes: [] };
+    }
+
+    function multiServiceDeployment(meta: Record<string, unknown>, dep: Record<string, unknown> = {}) {
+      return deployment({ ...dep, meta: { ...snapshot(), serviceDeploymentMode: "services", ...meta } });
+    }
+
+    function replayedNames() {
+      const call = vi.mocked(repos.service.syncFromCompose).mock.calls.at(-1);
+      return (call?.[1] as Array<{ name: string }>).map(row => row.name);
+    }
+
+    afterEach(() => {
+      vi.mocked(repos.service.listByProject).mockReset().mockResolvedValue([] as never);
+      vi.mocked(repos.service.syncFromCompose).mockReset().mockResolvedValue([] as never);
+    });
+
+    it("replays only the targeted service, preserving a sibling edited after admission", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      // The table already holds the worker's post-admission state (image bump +
+      // environment edit saved after the snapshot below was taken); the
+      // snapshot still carries the admission-time values for both rows.
+      const stored = useServiceTable([
+        serviceRow("api", "api:1"),
+        { ...serviceRow("worker", "worker:2"), environment: { QUEUE: "edited" } },
+      ]);
+      await run(multiServiceDeployment({
+        targetServiceIds: ["svc-api"],
+        composeServices: [
+          admissionRow("api", "api:2"),
+          admissionRow("worker", "worker:1", { QUEUE: "admission" }),
+        ],
+      }, { trigger: "redeploy" }));
+      await drainDeploymentExecutions();
+      // Nonvacuous: the deployment itself ran to the compose pipeline cleanly.
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(repos.service.syncFromCompose).toHaveBeenCalledOnce();
+      const call = vi.mocked(repos.service.syncFromCompose).mock.calls[0];
+      expect(call[0]).toBe("project-1");
+      expect(replayedNames()).toEqual(["api"]);
+      expect(call[2]).toEqual({ removeMissing: false });
+      // The target took its snapshot value; the sibling kept the newer edit.
+      expect(stored.find(row => row.name === "api")).toMatchObject({ image: "api:2" });
+      expect(stored.find(row => row.name === "worker"))
+        .toMatchObject({ image: "worker:2", environment: { QUEUE: "edited" } });
+    });
+
+    it("replays every row for a forceAll deploy even when it named targets", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      const stored = useServiceTable([
+        serviceRow("api", "api:1"),
+        serviceRow("worker", "worker:1"),
+      ]);
+      await run(multiServiceDeployment({
+        targetServiceIds: ["svc-api"],
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }, { forceAll: true }));
+      await drainDeploymentExecutions();
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(replayedNames()).toEqual(["api", "worker"]);
+      expect(stored.find(row => row.name === "worker")).toMatchObject({ image: "worker:1" });
+    });
+
+    it("replays the whole snapshot for an untargeted deploy", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      const stored = useServiceTable([
+        serviceRow("api", "api:1"),
+        serviceRow("worker", "worker:1"),
+      ]);
+      await run(multiServiceDeployment({
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }));
+      await drainDeploymentExecutions();
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(replayedNames()).toEqual(["api", "worker"]);
+      expect(stored.find(row => row.name === "api")).toMatchObject({ image: "api:2" });
+    });
+
+    it("skips the replay when no target names a current row", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      const stored = useServiceTable([
+        serviceRow("api", "api:1"),
+        serviceRow("worker", "worker:2"),
+      ]);
+      await run(multiServiceDeployment({
+        targetServiceIds: ["svc-gone"],
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }, { trigger: "redeploy" }));
+      await drainDeploymentExecutions();
+      // The pipeline itself still ran — the empty replay is scoping, not failure.
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(repos.service.syncFromCompose).not.toHaveBeenCalled();
+      expect(stored.find(row => row.name === "worker")).toMatchObject({ image: "worker:2" });
+    });
+
+    it("skips the replay for a capacity adjustment", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      useServiceTable([serviceRow("api", "api:1"), serviceRow("worker", "worker:2")]);
+      await run(multiServiceDeployment({
+        capacityAdjustment: { key: "capacity-request", requestHash: "hash" },
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }));
+      await drainDeploymentExecutions();
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(repos.service.syncFromCompose).not.toHaveBeenCalled();
+    });
+
+    it("skips the replay for a security refresh", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      useServiceTable([serviceRow("api", "api:1"), serviceRow("worker", "worker:2")]);
+      await run(multiServiceDeployment({
+        securityApproval: {
+          deploymentId: "deployment-1", approvedBy: "owner",
+          expiresAt: "2027-01-01T00:00:00Z", serviceId: "svc-api",
+          image: "api:2", environmentFingerprint: "fingerprint",
+        },
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }));
+      await drainDeploymentExecutions();
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(repos.service.syncFromCompose).not.toHaveBeenCalled();
+    });
   });
 
   it.each([[true, true], [true, false], [false, true], [false, false]])("source services preserve saved build limits (Cloud: %s, configured: %s)", async (cloudMode, configured) => {
@@ -2112,11 +2412,58 @@ describe("single-app prebuilt release-image pipeline", () => {
       );
     });
 
-    it("wires no health check for a server target when the project has not enabled probing", async () => {
+    it.each(["local", "server"])("vetoes a crash loop before routing on %s Docker without opting into a probe", async target => {
+      const executor = serverExecutor(vi.fn());
+      useTarget(target, executor);
+      const { env, containerId, config } = await captureEnvironment({
+        enabled: false, stabilization: false, onFailure: "warn",
+      });
+      vi.mocked(verifyDeployedContainers).mockResolvedValueOnce([
+        { verdict: { ok: false, status: "crash_loop" }, detail: "Restarting (127)" } as never,
+      ]);
+      await expect(env.healthCheck!(containerId, config)).rejects.toThrow("Restarting (127)");
+      expect(executor.forwardPort).not.toHaveBeenCalled();
+    });
+
+    it("holds the old route when SSH inspection fails before cutover", async () => {
       useTarget("server", serverExecutor(vi.fn()));
+      const { env, containerId, config } = await captureEnvironment({});
+      vi.mocked(verifyDeployedContainers).mockImplementationOnce(async (_runtime, _targets, _logger, opts) => {
+        opts?.onUnverified?.("SSH connection lost");
+        return [];
+      });
+      await expect(env.healthCheck!(containerId, config)).rejects.toThrow("SSH connection lost");
+    });
 
+    it("keeps a verified deployment if a later inspection loses the host connection", async () => {
+      useTarget("server", serverExecutor(vi.fn()));
+      vi.mocked(auditPorts).mockResolvedValueOnce([{ port: 8080, checked: false, listening: false }]);
+      const { env, containerId, config } = await captureEnvironment({});
+      await env.healthCheck!(containerId, config);
+      vi.mocked(verifyDeployedContainers).mockImplementationOnce(async (_runtime, _targets, _logger, opts) => {
+        opts?.onUnverified?.("SSH connection lost");
+        return [];
+      });
+      await expect(env.verifyPublished(containerId, config, [])).resolves.toBeUndefined();
+      expect(verifyDeployedContainers).toHaveBeenLastCalledWith(resolvedRuntime, expect.anything(),
+        expect.anything(), expect.objectContaining({ windowMs: 0 }));
+    });
+
+    it("rechecks Docker if the published port could not be inspected", async () => {
+      useTarget("server", serverExecutor(vi.fn()));
+      vi.mocked(auditPorts).mockResolvedValueOnce([{ port: 8080, checked: false, listening: false }]);
+      const { env, containerId, config } = await captureEnvironment({});
+      await env.healthCheck!(containerId, config);
+      vi.mocked(verifyDeployedContainers).mockResolvedValueOnce([
+        { verdict: { ok: false }, detail: "Container exited during publication" } as never,
+      ]);
+      await expect(env.verifyPublished(containerId, config, [])).rejects.toThrow("exited during publication");
+    });
+
+    it("keeps Bare opt-in", async () => {
+      resolvedRuntime.name = "bare";
+      useTarget("server", serverExecutor(vi.fn()));
       const { env } = await captureEnvironment({ enabled: false });
-
       expect(env.healthCheck).toBeUndefined();
     });
 

@@ -8,6 +8,12 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
 
+/* Upstream's hardened env guard refuses to boot docker-mode without an
+ * INTERNAL_TOKEN; stub it before the controller (and its env import) load. */
+vi.hoisted(() => {
+  process.env.INTERNAL_TOKEN = "tofu-state-protocol-test-internal-token-000000";
+});
+
 /* The store: the smallest thing that behaves like the repo. Hoisted because
  * vi.mock's factory is evaluated before the file's imports. */
 const store = vi.hoisted(() => ({

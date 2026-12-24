@@ -6,10 +6,9 @@ import { useRouter } from "next/navigation";
 import { Icon } from "@repo/ui/icons";
 import { DomainSetupCard } from "./domain-setup-card";
 import { Button } from "@/components/ui/button";
-import { Drawer } from "@/components/ui/Drawer";
 import { interpolate, useI18n } from "@/components/i18n-provider";
 import type { SendingDomainStatus } from "@repo/contracts/managed-mail";
-import { SenderDomainForm, useSenderDomain, useSenderDomains } from "./sender-domain-form";
+import { SenderDomainDrawer, SenderDomainForm, useSenderDomain, useSenderDomains } from "./sender-domain-form";
 import { SenderDomainVerification } from "./sender-domain-verification";
 import { DataTable, RowActionsMenu, type DataTableColumn } from "./_shared/data-table";
 import { DomainCell } from "./_shared/domain-cell";
@@ -20,11 +19,12 @@ import { SendingLimitRow, SendingLimitSkeleton, useSendingLimits } from "./sendi
 
 export interface SenderDomainsSetupProps {
   configured: boolean;
+  domainSetupHref?: string;
   sendingHref(id?: string): string;
   onDomainConnected(nextHref: string): void;
 }
 
-export function SenderDomainsSummary({ configured, sendingHref, onDomainConnected }: SenderDomainsSetupProps) {
+export function SenderDomainsSummary({ configured, sendingHref, onDomainConnected, domainSetupHref }: SenderDomainsSetupProps) {
   const { t } = useI18n();
   const copy = t.emails.cloudClient;
   const domains = useSenderDomains(configured);
@@ -43,7 +43,8 @@ export function SenderDomainsSummary({ configured, sendingHref, onDomainConnecte
       </p>}
       {firstDomain && <>
         <p className="mt-2 text-sm text-muted-foreground">{copy.domainSetupHint}</p>
-        <SenderDomainForm onConnected={domain => onDomainConnected(sendingHref(domain.id))} />
+        {domainSetupHref ? <Button asChild size="sm" className="mt-3"><Link href={domainSetupHref}>{copy.addMailboxDomain}</Link></Button> :
+          <SenderDomainForm onConnected={domain => onDomainConnected(sendingHref(domain.id))} />}
       </>}
       {!!domains.data?.length && <ul className="mt-2 divide-y divide-border/60">
         {domains.data.map(domain => <li key={domain.id}>
@@ -59,7 +60,7 @@ export function SenderDomainsSummary({ configured, sendingHref, onDomainConnecte
   );
 }
 
-export function SenderDomainsWorkspace({ configured, sendingHref, onDomainConnected, dnsDomain, allowance, listHref, dnsHref }: SenderDomainsSetupProps & {
+export function SenderDomainsWorkspace({ configured, sendingHref, onDomainConnected, domainSetupHref, dnsDomain, allowance, listHref, dnsHref }: SenderDomainsSetupProps & {
   dnsDomain?: string;
   allowance?: number;
   listHref: string;
@@ -104,7 +105,7 @@ export function SenderDomainsWorkspace({ configured, sendingHref, onDomainConnec
           <div className="mt-2 @min-[32rem]/table:hidden"><SendingLimitSkeleton /></div>
         </div>
       </div>,
-      cell: row => <DomainCell domain={row.domain} href={row.ownership === "pending" ? dnsHref(row.domain) : sendingHref(row.id)}>
+      cell: row => <DomainCell domain={row.domain} href={dnsHref(row.domain)}>
         <div className="mt-1 @min-[44rem]/table:hidden">{status(row)}</div>
         <div className="mt-2 @min-[32rem]/table:hidden">{usage(row, true)}</div>
       </DomainCell>,
@@ -131,8 +132,7 @@ export function SenderDomainsWorkspace({ configured, sendingHref, onDomainConnec
         {selected && <Button asChild size="sm" variant="secondary"><Link href={sendingHref(selected.id)} scroll={false}>{copy.manageSending}<Icon name="arrow-right" className="rtl:rotate-180" /></Link></Button>}
       </header>
       <div className="min-w-0 rounded-2xl bg-card p-5 sm:p-6">
-        {selected ? <DomainRecords key={selected.id} id={selected.id} onVerified={domains.refresh}
-          onReady={() => router.replace(sendingHref(selected.id), { scroll: false })} /> : <SenderDomainDetailSkeleton dns />}
+        {selected ? <DomainRecords key={selected.id} id={selected.id} onVerified={domains.refresh} /> : <SenderDomainDetailSkeleton dns />}
       </div>
     </div>
   );
@@ -144,15 +144,16 @@ export function SenderDomainsWorkspace({ configured, sendingHref, onDomainConnec
           <h2 className="text-lg font-semibold">{copy.senderDomains}</h2>
           {showInventory && <p className="mt-1 text-sm text-muted-foreground">{copy.senderDomainsHint}</p>}
         </div>
-        {showInventory && <Button size="sm" disabled={domains.loading} onClick={() => setAdding(true)}><Icon name="plus" />{copy.connectSender}</Button>}
+        {showInventory && (domainSetupHref ? <Button asChild size="sm"><Link href={domainSetupHref}><Icon name="plus" />{copy.addMailboxDomain}</Link></Button> :
+          <Button size="sm" disabled={domains.loading} onClick={() => setAdding(true)}><Icon name="plus" />{copy.connectSender}</Button>)}
       </header>
 
       {domains.error && <p role="alert" className="rounded-xl bg-danger-bg px-4 py-3 text-sm text-danger">
         {domains.error} <Button size="sm" variant="ghost" onClick={domains.refresh}>{t.actions.retry}</Button>
       </p>}
       {domains.data?.length === 0 && !domains.error && (
-        <DomainSetupCard mode="sending" description={copy.domainSetupHint}>
-          <SenderDomainForm onConnected={connected} />
+        <DomainSetupCard mode={domainSetupHref ? "hosted" : "sending"} description={copy.domainSetupHint}>
+          {domainSetupHref ? <Button asChild><Link href={domainSetupHref}>{copy.addMailboxDomain}</Link></Button> : <SenderDomainForm onConnected={connected} />}
         </DomainSetupCard>
       )}
       {showInventory && <DataTable columns={columns} rows={rows} rowKey={row => row.id}
@@ -168,18 +169,12 @@ export function SenderDomainsWorkspace({ configured, sendingHref, onDomainConnec
       </p>}
       {caps.editor}
 
-      {adding && <Drawer isOpen onClose={() => setAdding(false)} label={copy.connectSender} closeLabel={t.emailsAdmin.shared.close} width="440px">
-        <div className="overflow-y-auto px-6 py-7">
-          <h2 className="pe-10 text-lg font-semibold">{copy.connectSender}</h2>
-          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{copy.domainSetupHint}</p>
-          <SenderDomainForm onConnected={connected} />
-        </div>
-      </Drawer>}
+      {adding && <SenderDomainDrawer onClose={() => setAdding(false)} onConnected={connected} />}
     </section>
   );
 }
 
-function DomainRecords({ id, onVerified, onReady }: { id: string; onVerified(): void; onReady(): void }) {
+function DomainRecords({ id, onVerified }: { id: string; onVerified(): void }) {
   const { t } = useI18n();
   const sender = useSenderDomain(id);
   return (
@@ -191,7 +186,6 @@ function DomainRecords({ id, onVerified, onReady }: { id: string; onVerified(): 
       {sender.data && <SenderDomainVerification sender={sender.data} view="dns" onVerified={result => {
         sender.update(result);
         onVerified();
-        if (result.state === "ready" && sender.data?.state !== "ready") onReady();
       }} />}
     </>
   );

@@ -6,8 +6,8 @@ import { trackBackgroundWork } from "../../lib/background-work";
 import { isLoopSaturated, isCpuSaturated } from "../../lib/event-loop-pressure";
 import { actionController } from "./execution";
 
-let timer: ReturnType<typeof setTimeout> | undefined;
-let current: Promise<void> | undefined;
+const timers = new Set<ReturnType<typeof setTimeout>>();
+const active = new Set<Promise<void>>();
 let shutdown: AbortController | undefined;
 let stopped = true;
 let schedulesAt = 0;
@@ -57,94 +57,71 @@ export function startActionController(): void {
   stopped = false;
   poolsReady = false;
   const abort = (shutdown = new AbortController());
-  const tick = () => {
-    if (stopped) return;
-    const tickStartedAt = Date.now();
-    current = trackBackgroundWork(
-      (async () => {
-        // Skip the whole pass while the process is CPU-saturated: the next
-        // wait already backs off (see the finally below), so deferring here
-        // converts a pinned loop into idle headroom within one tick. The
-        // durable leases / cron schedules mean nothing is lost by waiting.
-        if (isCpuSaturated() || isLoopSaturated()) {
-          diagnostics.warn(
-            "actions/controller",
-            "Process under CPU/loop pressure; skipping this actions pass",
-          );
-          return;
-        }
-        await (await import("./deployment-gate")).actionDeploymentController.tick();
-        if (Date.now() - schedulesAt > 30_000) {
-          schedulesAt = Date.now();
-          if (!poolsReady) {
-            try {
-              await (await import("./cloud-runner")).ensureConfiguredActionPools();
-              poolsReady = true;
-            } catch (error) {
-              diagnostics.warn("actions/pools", "Actions pool configuration failed", error);
-            }
-          }
-          await (await import("./triggers")).dispatchActionSchedules();
-          await (await import("./storage")).actionStorageProtocol().sweep();
-          if (Date.now() - runnerProbeAt > RUNNER_PROBE_MS) {
-            runnerProbeAt = Date.now();
-            // Refreshes `checkedAt` so it stays a liveness signal; per-runner
-            // failures land on the runner row instead of failing this sweep.
-            await (await import("./runner.service"))
-              .probeActionRunnerSweep()
-              .catch((error) =>
-                diagnostics.warn("actions/controller", "Runner heartbeat sweep failed", error),
-              );
-          }
-          if (Date.now() - retentionAt > 3_600_000) {
-            const cutoff = new Date(Date.now() - 30 * 86_400_000);
-            await repos.actions.pruneDeliveries(cutoff);
-            await repos.actions.pruneRuns(cutoff);
-            retentionAt = Date.now();
-          }
-        }
+  // Each loop schedules its successor only after its own work settles. A slow
+  // history import must not block runner admission, webhooks or deployment gates.
+  function loop(name: string, work: () => Promise<void>) {
+    function schedule(delay: number) {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
         if (abort.signal.aborted) return;
-        await repos.actions.settleGitHubObserverDeliveries();
-        await (await import("./triggers")).actionWebhookInbox.tick();
-        await actionController.tick(abort.signal);
-        if (!abort.signal.aborted)
-          await (await import("./github-sync")).reconcileGitHubWorkflows(abort.signal);
-        if (!abort.signal.aborted)
-          await (await import("./github-runners")).reconcileGitHubRunners(abort.signal);
-      })().catch((error) => diagnostics.warn("actions/controller", "Actions sweep failed", error)),
-    );
-    void current.finally(() => {
-      current = undefined;
-      if (!stopped) {
-        const took = Math.max(0, Date.now() - tickStartedAt);
-        // The CPU gauge catches what the lag gauge cannot: a steady background
-        // burn keeps the loop responsive between bursts (lag p50 ~8ms) while
-        // CPU stays pinned — measured live on a busy deployment.
-        const saturated = isLoopSaturated() || isCpuSaturated();
-        const wait = Math.min(
-          TICK_MAX_MS,
-          Math.max(TICK_MIN_MS, took, saturated ? TICK_SATURATED_MS : 0),
+        const task = trackBackgroundWork(
+          work().catch((error) => diagnostics.warn("actions/controller", `${name} sweep failed`, error)),
         );
-        if (saturated) {
-          diagnostics.warn(
-            "actions/controller",
-            `Event loop saturated; deferring next actions pass by ${wait}ms`,
-          );
+        active.add(task);
+        void task.finally(() => {
+          active.delete(task);
+          if (!abort.signal.aborted) schedule(3000);
+        });
+      }, delay);
+      timer.unref?.();
+      timers.add(timer);
+    }
+    schedule(0);
+  }
+
+  loop("Actions", async () => {
+    await (await import("./deployment-gate")).actionDeploymentController.tick();
+    if (Date.now() - schedulesAt > 30_000) {
+      schedulesAt = Date.now();
+      if (!poolsReady) {
+        try {
+          await (await import("./cloud-runner")).ensureConfiguredActionPools();
+          poolsReady = true;
+        } catch (error) {
+          diagnostics.warn("actions/pools", "Actions pool configuration failed", error);
         }
-        timer = setTimeout(tick, wait);
-        timer.unref?.();
       }
-    });
-  };
-  timer = setTimeout(tick, 0);
-  timer.unref?.();
+      await (await import("./triggers")).dispatchActionSchedules();
+      await (await import("./storage")).actionStorageProtocol().sweep();
+      if (Date.now() - retentionAt > 3_600_000) {
+        const cutoff = new Date(Date.now() - 30 * 86_400_000);
+        await repos.actions.pruneDeliveries(cutoff);
+        await repos.actions.pruneRuns(cutoff);
+        retentionAt = Date.now();
+      }
+    }
+    if (abort.signal.aborted) return;
+    await repos.actions.settleGitHubObserverDeliveries();
+    await (await import("./triggers")).actionWebhookInbox.tick();
+    await actionController.tick(abort.signal);
+  });
+  loop("GitHub runners", async () => {
+    await (await import("./github-runners")).reconcileGitHubRunners(abort.signal);
+  });
+  loop("GitHub workflows", async () => {
+    await (await import("./github-sync")).reconcileGitHubWorkflows(abort.signal);
+  });
+  loop("GitHub refresh", async () => {
+    await (await import("./github-sync")).reconcileGitHubWorkflows(abort.signal, true);
+  });
 }
 export async function stopActionController(timeoutMs?: number): Promise<void> {
   stopped = true;
   shutdown?.abort();
-  if (timer) clearTimeout(timer);
-  timer = undefined;
-  if (!current) return;
+  for (const timer of timers) clearTimeout(timer);
+  timers.clear();
+  if (!active.size) return;
+  const current = Promise.all(active);
   // Instance moves wait for full quiescence. Process shutdown can abandon this
   // controller's inspection after its grace period; the remote journal and DB
   // lease let its successor resume without replaying the running job.

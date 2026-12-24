@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
+/* The fork gates synthesized free hostnames on a managed base domain
+ * (routing-domains.ts -> managedFreeRoutingAvailable). Upstream's synthesis
+ * expectations hardcode `opsh.io`, so give the real env module that base
+ * before it parses — suites that need the unset default stub it themselves. */
+vi.hoisted(() => {
+  process.env.HOST_DOMAIN = "opsh.io";
+});
+
 vi.mock("@repo/db", () => ({
   repos: {
     domain: {
@@ -470,6 +478,13 @@ describe("pickCanonicalDomainRow", () => {
 });
 
 describe("resolveProjectAccess", () => {
+  it("uses the active provider endpoint without creating a domain route", () => {
+    const providerUrl = "https://published.cloudfront.net";
+    expect(resolveProjectAccess({ target: "aws", providerUrl, rows: [], port: null })).toEqual({
+      url: providerUrl, host: "published.cloudfront.net", urls: [providerUrl], kind: "provider", isLocal: false,
+    });
+    expect(resolveProjectAccess({ target: "aws", providerUrl: "https://user@invalid.example", rows: [], port: 3000 }).url).toBeNull();
+  });
   it("keeps wildcard routes out of canonical access links and service URL substitutions", () => {
     const wildcard = row({ hostname: "*.example.com", verified: true, isPrimary: true });
     expect(pickCanonicalDomainRow([wildcard])).toBeNull();

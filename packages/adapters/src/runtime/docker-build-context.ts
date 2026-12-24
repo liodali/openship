@@ -419,6 +419,7 @@ async function cloneGitSource(
   const { cloneUrl, env: gitEnv, credArgs } = assembleGitClone({
     repoUrl: config.repoUrl,
     gitToken: config.gitToken,
+    gitTokenIdentity: config.gitTokenIdentity,
     gitTokenRepositories: config.gitTokenRepositories,
     ssh: sshMaterial,
     buildSsh: apiHostBuildSshIdentity(),

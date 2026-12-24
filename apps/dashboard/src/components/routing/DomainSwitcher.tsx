@@ -80,11 +80,11 @@ export function DomainSwitcher({
   return (
     <DropdownMenu
       actions={actions}
-      align={align}
-      wrapLabels
-      menuClassName="w-full min-w-0 max-h-80 overflow-y-auto"
-      className={`min-w-0 max-w-full ${className}`}
-      triggerClassName="inline-flex w-full min-w-0 max-w-full items-center justify-between gap-1.5 rounded-lg border border-border/50 bg-muted/30 px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted/50"
+      align="right"
+      // min-w-0 lets the wrapper shrink inside a flex row so a long hostname
+      // truncates instead of pushing the trigger past the card edge.
+      className={`min-w-0 ${className}`}
+      triggerClassName="inline-flex w-full max-w-full items-center gap-1.5 rounded-lg border border-border/50 bg-muted/30 px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted/50"
       trigger={
         <>
           <span className="truncate" title={current || undefined}>

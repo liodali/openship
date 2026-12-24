@@ -2,8 +2,12 @@ import { SITE_URL, buildUrlset, xmlResponse, type SitemapEntry } from "@/lib/sit
 import { getMarketplaceApps } from "@/lib/app-catalog";
 import { getChangelog } from "@/lib/changelog";
 import { FEATURES } from "@/lib/features";
-import { COMPARISONS, COMPARISONS_REVIEWED_AT } from "@/lib/comparisons";
+import { COMPARISONS, FEATURED_REVIEWED_AT, comparisonReviewedAt } from "@/lib/comparisons";
 import { MIGRATION_SOURCES } from "@/lib/migration-sources";
+import {
+  SELF_HOSTED_COMPARISON_PATH,
+  SELF_HOSTED_COMPARISON_REVIEWED_AT,
+} from "@/lib/self-hosted-comparison";
 import { APP_LOCALES } from "@repo/core";
 import { isLocalizedPath, languageAlternates, localizedHref } from "@/i18n/routing";
 
@@ -17,7 +21,7 @@ export async function GET() {
     { loc: `${SITE_URL}/pricing`, changefreq: "weekly", priority: 0.95 },
     {
       loc: `${SITE_URL}/compare`,
-      lastmod: COMPARISONS_REVIEWED_AT,
+      lastmod: FEATURED_REVIEWED_AT,
       changefreq: "monthly",
       priority: 0.85,
     },
@@ -25,11 +29,12 @@ export async function GET() {
     { loc: `${SITE_URL}/migrate/from-git`, changefreq: "monthly", priority: 0.8 },
     { loc: `${SITE_URL}/migrate`, changefreq: "monthly", priority: 0.85 },
     { loc: `${SITE_URL}/referrals`, changefreq: "monthly", priority: 0.8 },
-    { loc: `${SITE_URL}/mail`, changefreq: "weekly", priority: 0.9 },
+    { loc: `${SITE_URL}/email`, changefreq: "weekly", priority: 0.9 },
     { loc: `${SITE_URL}/apps`, changefreq: "weekly", priority: 0.9 },
     { loc: `${SITE_URL}/download`, changefreq: "weekly", priority: 0.9 },
     { loc: `${SITE_URL}/blog`, changefreq: "daily", priority: 0.85 },
     { loc: `${SITE_URL}/features`, changefreq: "weekly", priority: 0.9 },
+    { loc: `${SITE_URL}/cloud-providers`, changefreq: "weekly", priority: 0.9 },
     { loc: `${SITE_URL}/changelog`, changefreq: "weekly", priority: 0.85 },
     { loc: `${SITE_URL}/privacy`, changefreq: "yearly", priority: 0.3 },
     { loc: `${SITE_URL}/terms`, changefreq: "yearly", priority: 0.3 },
@@ -40,7 +45,7 @@ export async function GET() {
   ];
   entries.push(
     ...["ios", "android", "desktop", "nodemailer"].map((client) => ({
-      loc: `${SITE_URL}/mail/setup-guide/${client}`,
+      loc: `${SITE_URL}/email/setup-guide/${client}`,
       changefreq: "monthly" as const,
       priority: 0.6,
     })),
@@ -50,12 +55,18 @@ export async function GET() {
       changefreq: "monthly" as const,
       priority: 0.7,
     })),
-    ...COMPARISONS.map(({ slug }) => ({
-      loc: `${SITE_URL}/compare/${slug}`,
-      lastmod: COMPARISONS_REVIEWED_AT,
+    ...COMPARISONS.map((item) => ({
+      loc: `${SITE_URL}/compare/${item.slug}`,
+      lastmod: comparisonReviewedAt(item),
       changefreq: "monthly" as const,
       priority: 0.8,
     })),
+    {
+      loc: `${SITE_URL}${SELF_HOSTED_COMPARISON_PATH}`,
+      lastmod: SELF_HOSTED_COMPARISON_REVIEWED_AT,
+      changefreq: "monthly" as const,
+      priority: 0.85,
+    },
     ...MIGRATION_SOURCES.map((source) => ({
       loc: `${SITE_URL}/migrate/${source.slug}`,
       changefreq: "monthly" as const,
@@ -74,13 +85,20 @@ export async function GET() {
       priority: 0.75,
     })),
   );
+  // Page metadata renders the home URL without a trailing slash; match it here.
+  const absolute = (href: string) => href.replace(/^(https:\/\/[^/]+)\/$/, "$1");
   const localized = entries.flatMap((entry) => {
     const pathname = new URL(entry.loc).pathname;
     if (!isLocalizedPath(pathname)) return [entry];
     return APP_LOCALES.map((locale) => ({
       ...entry,
-      loc: SITE_URL + localizedHref(pathname, locale),
-      alternates: languageAlternates(pathname),
+      loc: absolute(SITE_URL + localizedHref(pathname, locale)),
+      alternates: Object.fromEntries(
+        Object.entries<string>(languageAlternates(pathname)).map(([lang, href]) => [
+          lang,
+          absolute(href),
+        ]),
+      ),
     }));
   });
   return xmlResponse(buildUrlset(localized));
