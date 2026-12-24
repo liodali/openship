@@ -396,12 +396,6 @@ const DeployRepository: React.FC = () => {
         ? serverSelection
         : undefined;
 
-    const firstDeployment = !config.projectId || (decodedForTarget?.kind === "project" && savedTargetState === "none");
-    const reviewDestination = firstDeployment && !isConfigEdit && config.deployTarget !== "cluster" &&
-        !serverSelection.readOnly
-        ? serverSelection
-        : undefined;
-
     return (
         <DeploymentSetup key={JSON.stringify([slug, projectId])}
             serverSelection={serverSelection} runtimeSelection={runtimeSelection}

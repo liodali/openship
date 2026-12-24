@@ -853,7 +853,8 @@
       "domains": "ドメインと自動HTTPS",
       "backups": "定期バックアップと復元",
       "automation": "API・SDK・CLIアクセス"
-    }
+    },
+    "checkingAccessHint": "ワークスペースの確認中も SSH 接続情報を入力できます。"
   },
   "hub": {
     "addPlan": "プランを追加",

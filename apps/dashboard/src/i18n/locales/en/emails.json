@@ -145,8 +145,19 @@
     "viewDeployments": "View deployments",
     "webmailApp": "Webmail App",
     "mailEngine": "Mail engine",
-    "clientStates": { "pending": "Awaiting deployment", "starting": "Deploying", "running": "Running", "failed": "Deployment failed" },
-    "engineStates": { "ready": "Ready", "connecting": "Waiting for VM connection", "access_denied": "Installer access denied", "awaiting_domain": "Waiting for domain verification", "installing": "Installing on your VM" },
+    "clientStates": {
+      "pending": "Awaiting deployment",
+      "starting": "Deploying",
+      "running": "Running",
+      "failed": "Deployment failed"
+    },
+    "engineStates": {
+      "ready": "Ready",
+      "connecting": "Waiting for VM connection",
+      "access_denied": "Installer access denied",
+      "awaiting_domain": "Waiting for domain verification",
+      "installing": "Installing on your VM"
+    },
     "workerDeniedHelp": "OpenShip needs to restore installer access to this VM before mailboxes can receive mail.",
     "inboxSetupTitle": "Set up your inboxes",
     "inboxSetupDescription": "Add a mailbox domain when you’re ready to create email addresses for your team.",
@@ -232,7 +243,8 @@
     "packAdded": "{amount} extra sends added.",
     "packCheck": "Check payment status",
     "recipientsLeft": "{amount} sends left",
-    "inboxUnavailable": "Some inbox counts are unavailable. Refresh to try again."
+    "inboxUnavailable": "Some inbox counts are unavailable. Refresh to try again.",
+    "chooseWebmailAddress": "Set up webmail address"
   },
   "cloudComingSoon": {
     "title": "Managed email",
@@ -364,7 +376,9 @@
       "region": "Region",
       "username": "SMTP username",
       "password": "SMTP password",
-      "perDomainNote": "Applies to all domains. Per-domain routing and each domain's provider DKIM / MAIL FROM records are configured after install in the Sending tab."
+      "perDomainNote": "Applies to all domains. Per-domain routing and each domain's provider DKIM / MAIL FROM records are configured after install in the Sending tab.",
+      "toggle": "Relay outbound through an email provider",
+      "hint": "Recommended. Send through a provider's trusted IPs — fresh-server IPs are often blocklisted, and many hosts block outbound port 25. Receiving stays on this server."
     },
     "startSetup": "Start Setup",
     "startFailed": "Setup couldn't start",

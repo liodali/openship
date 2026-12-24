@@ -308,7 +308,9 @@
     "noTraffic": "Трафик еще не зафиксирован",
     "noVisitors": "Посетителей пока нет",
     "waitingRequests": "Ожидание запросов",
-    "noTransfer": "Передачи данных еще не было"
+    "noTransfer": "Передачи данных еще не было",
+    "uniqueIPs": "Уникальные IP",
+    "uniqueIPsSubtext": "{pct}% от общего числа"
   },
   "analytics": {
     "loadFailed": "Не удалось загрузить аналитику трафика",

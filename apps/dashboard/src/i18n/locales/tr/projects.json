@@ -249,7 +249,9 @@
     "noTraffic": "Henüz trafik kaydedilmedi",
     "noVisitors": "Henüz ziyaretçi yok",
     "waitingRequests": "İstekler bekleniyor",
-    "noTransfer": "Henüz veri transferi yok"
+    "noTransfer": "Henüz veri transferi yok",
+    "uniqueIPs": "Benzersiz IP adresleri",
+    "uniqueIPsSubtext": "Toplamın %{pct}'si"
   },
   "analytics": {
     "loadFailed": "Trafik analitiği yüklenemedi",

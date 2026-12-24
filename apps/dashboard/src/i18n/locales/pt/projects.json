@@ -249,7 +249,9 @@
     "noTraffic": "Ainda não foi registado tráfego",
     "noVisitors": "Ainda não há visitantes",
     "waitingRequests": "À espera de pedidos",
-    "noTransfer": "Ainda não há transferência"
+    "noTransfer": "Ainda não há transferência",
+    "uniqueIPs": "IPs Únicos",
+    "uniqueIPsSubtext": "{pct}% do total"
   },
   "analytics": {
     "loadFailed": "Não foi possível carregar as análises de tráfego",

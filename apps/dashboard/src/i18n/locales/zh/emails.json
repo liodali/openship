@@ -151,7 +151,8 @@
       "running": "运行中",
       "failed": "部署失败"
     },
-    "engineStates": { "ready": "就绪",
+    "engineStates": {
+      "ready": "就绪",
       "connecting": "等待连接虚拟机",
       "access_denied": "安装程序的访问请求被拒绝",
       "awaiting_domain": "等待域名验证",
@@ -242,7 +243,8 @@
     "packAdded": "已增加 {amount} 次发送额度。",
     "packCheck": "查看付款状态",
     "recipientsLeft": "剩余 {amount} 次",
-    "inboxUnavailable": "部分收件箱的邮件数暂时不可用，请刷新重试。"
+    "inboxUnavailable": "部分收件箱的邮件数暂时不可用，请刷新重试。",
+    "chooseWebmailAddress": "设置网页邮箱地址"
   },
   "cloudComingSoon": {
     "title": "托管邮件",
@@ -396,7 +398,9 @@
       "region": "区域",
       "username": "SMTP 用户名",
       "password": "SMTP 密码",
-      "perDomainNote": "适用于所有域。每个域的路由以及每个域的提供商 DKIM / MAIL FROM 记录在安装后于「发送」标签页中配置。"
+      "perDomainNote": "适用于所有域。每个域的路由以及每个域的提供商 DKIM / MAIL FROM 记录在安装后于「发送」标签页中配置。",
+      "toggle": "通过电子邮件提供商中继外发邮件",
+      "hint": "推荐。通过提供商的可信 IP 发送 — 新服务器 IP 通常位于黑名单中，且许多主机服务商阻止出站端口 25。接收仍在以此服务器上。"
     },
     "startFailed": "无法启动邮件引擎设置。",
     "startFailedFallback": "无法连接以启动设置。请验证 SSH 访问并重试。"

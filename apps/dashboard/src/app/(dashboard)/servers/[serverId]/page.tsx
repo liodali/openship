@@ -55,6 +55,7 @@ import { ServerSwarm } from "@/components/servers/ServerSwarm";
 import { Button } from "@/components/ui/button";
 import DropdownMenu, { type MenuAction } from "@/components/ui/DropdownMenu";
 import { ServerUsage } from "@/components/servers/ServerUsage";
+import { DiscoveryCard } from "@/components/discovery/discovery-card";
 import { SERVER_TABS as TABS, type ServerTab as Tab } from "./_components/server-tabs";
 import { ManagedResourceDetail } from "@/components/resources/ManagedResourcesPage";
 

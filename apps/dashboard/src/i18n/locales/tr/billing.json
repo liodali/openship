@@ -853,7 +853,8 @@
       "domains": "Alan adları ve otomatik HTTPS",
       "backups": "Planlı yedekleme ve geri yükleme",
       "automation": "API, SDK ve CLI erişimi"
-    }
+    },
+    "checkingAccessHint": "Bu çalışma alanını kontrol ederken SSH bilgilerinizi girebilirsiniz."
   },
   "hub": {
     "addPlan": "Plan ekle",

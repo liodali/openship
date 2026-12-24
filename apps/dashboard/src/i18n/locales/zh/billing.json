@@ -853,7 +853,8 @@
       "domains": "域名和自动 HTTPS",
       "backups": "定时备份和恢复",
       "automation": "API、SDK 和 CLI 访问"
-    }
+    },
+    "checkingAccessHint": "检查此工作区时，你可以继续填写 SSH 连接信息。"
   },
   "hub": {
     "addPlan": "添加套餐",

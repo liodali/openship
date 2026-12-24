@@ -151,7 +151,8 @@
       "running": "En cours d’exécution",
       "failed": "Échec du déploiement"
     },
-    "engineStates": { "ready": "Prêt",
+    "engineStates": {
+      "ready": "Prêt",
       "connecting": "En attente de connexion à la VM",
       "access_denied": "Accès refusé au programme d’installation",
       "awaiting_domain": "En attente de vérification du domaine",
@@ -242,7 +243,8 @@
     "packAdded": "{amount} envois supplémentaires ajoutés.",
     "packCheck": "Vérifier le paiement",
     "recipientsLeft": "{amount} envois restants",
-    "inboxUnavailable": "Certains compteurs sont indisponibles. Actualisez pour réessayer."
+    "inboxUnavailable": "Certains compteurs sont indisponibles. Actualisez pour réessayer.",
+    "chooseWebmailAddress": "Configurer l’adresse du webmail"
   },
   "cloudComingSoon": {
     "title": "Messagerie gérée",
@@ -396,7 +398,9 @@
       "region": "Région",
       "username": "Nom d'utilisateur SMTP",
       "password": "Mot de passe SMTP",
-      "perDomainNote": "S'applique à tous les domaines. Le routage par domaine et les enregistrements DKIM / MAIL FROM du fournisseur pour chaque domaine sont configurés après l'installation dans l'onglet Envoi."
+      "perDomainNote": "S'applique à tous les domaines. Le routage par domaine et les enregistrements DKIM / MAIL FROM du fournisseur pour chaque domaine sont configurés après l'installation dans l'onglet Envoi.",
+      "toggle": "Relayer les e-mails sortants via un fournisseur d'e-mails",
+      "hint": "Recommandé. Envoi via les IP de confiance d'un fournisseur — les IP des nouveaux serveurs sont souvent sur liste noire et de nombreux hébergeurs bloquent le port 25 sortant. La réception reste sur ce serveur."
     },
     "startFailed": "Impossible de démarrer la configuration du moteur de messagerie.",
     "startFailedFallback": "Impossible de se connecter pour démarrer la configuration. Vérifiez l'accès SSH et réessayez."

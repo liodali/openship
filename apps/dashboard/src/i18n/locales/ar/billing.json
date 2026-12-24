@@ -853,7 +853,8 @@
       "domains": "النطاقات وHTTPS تلقائي",
       "backups": "نسخ احتياطية مجدولة واستعادة",
       "automation": "الوصول عبر API وSDK وCLI"
-    }
+    },
+    "checkingAccessHint": "يمكنك إدخال تفاصيل SSH أثناء التحقق من مساحة العمل هذه."
   },
   "hub": {
     "addPlan": "إضافة خطة",

@@ -151,7 +151,8 @@
       "running": "En ejecución",
       "failed": "Error de despliegue"
     },
-    "engineStates": { "ready": "Listo",
+    "engineStates": {
+      "ready": "Listo",
       "connecting": "Esperando la conexión con la máquina virtual",
       "access_denied": "Acceso denegado al instalador",
       "awaiting_domain": "Esperando la verificación del dominio",
@@ -242,7 +243,8 @@
     "packAdded": "Se añadieron {amount} envíos adicionales.",
     "packCheck": "Consultar el estado del pago",
     "recipientsLeft": "Quedan {amount} envíos",
-    "inboxUnavailable": "Algunos recuentos no están disponibles. Actualiza para volver a intentarlo."
+    "inboxUnavailable": "Algunos recuentos no están disponibles. Actualiza para volver a intentarlo.",
+    "chooseWebmailAddress": "Configurar dirección de correo web"
   },
   "cloudComingSoon": {
     "title": "Correo gestionado",
@@ -396,7 +398,9 @@
       "region": "Región",
       "username": "Nombre de usuario SMTP",
       "password": "Contraseña SMTP",
-      "perDomainNote": "Se aplica a todos los dominios. El enrutamiento por dominio y los registros DKIM / MAIL FROM del proveedor de cada dominio se configuran tras la instalación en la pestaña Envío."
+      "perDomainNote": "Se aplica a todos los dominios. El enrutamiento por dominio y los registros DKIM / MAIL FROM del proveedor de cada dominio se configuran tras la instalación en la pestaña Envío.",
+      "toggle": "Retransmitir el correo saliente a través de un proveedor de correo electrónico",
+      "hint": "Recomendado. Enviar a través de las IP de confianza de un proveedor: las IP de servidores nuevos suelen estar en listas de bloqueo y muchos proveedores bloquean el puerto 25 saliente. La recepción permanece en este servidor."
     },
     "startFailed": "No se pudo iniciar la configuración del motor de correo.",
     "startFailedFallback": "No se pudo conectar para iniciar la configuración. Verifica el acceso SSH e inténtalo de nuevo."

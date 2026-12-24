@@ -249,7 +249,9 @@
     "noTraffic": "尚无流量记录",
     "noVisitors": "暂无访客",
     "waitingRequests": "等待请求中",
-    "noTransfer": "暂无传输"
+    "noTransfer": "暂无传输",
+    "uniqueIPs": "独立 IP",
+    "uniqueIPsSubtext": "占总数的 {pct}%"
   },
   "analytics": {
     "loadFailed": "无法加载流量分析数据",

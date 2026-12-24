@@ -151,7 +151,8 @@
       "running": "Çalışıyor",
       "failed": "Dağıtım başarısız"
     },
-    "engineStates": { "ready": "Hazır",
+    "engineStates": {
+      "ready": "Hazır",
       "connecting": "Sanal makine bağlantısı bekleniyor",
       "access_denied": "Yükleyicinin erişimi reddedildi",
       "awaiting_domain": "Alan adı doğrulaması bekleniyor",
@@ -242,7 +243,8 @@
     "packAdded": "{amount} ek gönderim eklendi.",
     "packCheck": "Ödeme durumunu kontrol et",
     "recipientsLeft": "{amount} gönderim kaldı",
-    "inboxUnavailable": "Bazı gelen kutusu sayıları kullanılamıyor. Tekrar denemek için yenileyin."
+    "inboxUnavailable": "Bazı gelen kutusu sayıları kullanılamıyor. Tekrar denemek için yenileyin.",
+    "chooseWebmailAddress": "Web posta adresini ayarla"
   },
   "cloudComingSoon": {
     "title": "Yönetilen e-posta",
@@ -374,7 +376,9 @@
       "region": "Bölge",
       "username": "SMTP kullanıcı adı",
       "password": "SMTP şifresi",
-      "perDomainNote": "Tüm alan adları için geçerlidir. Alan adı bazlı yönlendirme ve her alan adının sağlayıcı DKIM / MAIL FROM kayıtları kurulumdan sonra Gönderim sekmesinden yapılandırılır."
+      "perDomainNote": "Tüm alan adları için geçerlidir. Alan adı bazlı yönlendirme ve her alan adının sağlayıcı DKIM / MAIL FROM kayıtları kurulumdan sonra Gönderim sekmesinden yapılandırılır.",
+      "toggle": "Giden postaları bir e-posta sağlayıcısı üzerinden aktar (Relay)",
+      "hint": "Önerilir. Bir sağlayıcının güvenilir IP'leri üzerinden gönderim yapın — yeni sunucu IP'leri genellikle engelleme listelerindedir ve birçok barındırma sağlayıcısı giden 25 numaralı portu engeller. Gelen postalar bu sunucuda kalır."
     },
     "startSetup": "Kurulumu Başlat",
     "adoptCta": "Zaten e-posta sunucunuz var mı? Yönetime alın",

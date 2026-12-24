@@ -151,7 +151,8 @@
       "running": "Em execução",
       "failed": "Falha na implantação"
     },
-    "engineStates": { "ready": "Pronto",
+    "engineStates": {
+      "ready": "Pronto",
       "connecting": "Aguardando conexão com a VM",
       "access_denied": "Acesso do instalador negado",
       "awaiting_domain": "Aguardando verificação do domínio",
@@ -242,7 +243,8 @@
     "packAdded": "{amount} envios extras adicionados.",
     "packCheck": "Verificar pagamento",
     "recipientsLeft": "Restam {amount} envios",
-    "inboxUnavailable": "Algumas contagens estão indisponíveis. Atualize para tentar novamente."
+    "inboxUnavailable": "Algumas contagens estão indisponíveis. Atualize para tentar novamente.",
+    "chooseWebmailAddress": "Configurar endereço do webmail"
   },
   "cloudComingSoon": {
     "title": "Email gerido",
@@ -396,7 +398,9 @@
       "region": "Região",
       "username": "Nome de usuário SMTP",
       "password": "Senha SMTP",
-      "perDomainNote": "Aplica-se a todos os domínios. O roteamento por domínio e os registros DKIM / MAIL FROM do provedor para cada domínio são configurados após a instalação na aba Envio."
+      "perDomainNote": "Aplica-se a todos os domínios. O roteamento por domínio e os registros DKIM / MAIL FROM do provedor para cada domínio são configurados após a instalação na aba Envio.",
+      "toggle": "Retransmitir e-mails de saída através de um provedor de e-mail",
+      "hint": "Recomendado. Envie através de IPs confiáveis de um provedor — IPs de novos servidores costumam estar em listas de bloqueio e muitos hosts bloqueiam a porta 25 de saída. O recebimento permanece neste servidor."
     },
     "startFailed": "Não foi possível iniciar a configuração do motor de e-mail.",
     "startFailedFallback": "Não foi possível conectar para iniciar a configuração. Verifique o acesso SSH e tente novamente."

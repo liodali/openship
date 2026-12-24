@@ -151,7 +151,8 @@
       "running": "Läuft",
       "failed": "Deployment fehlgeschlagen"
     },
-    "engineStates": { "ready": "Bereit",
+    "engineStates": {
+      "ready": "Bereit",
       "connecting": "Wartet auf die VM-Verbindung",
       "access_denied": "Zugriff für das Installationsprogramm verweigert",
       "awaiting_domain": "Wartet auf die Domainverifizierung",
@@ -242,7 +243,8 @@
     "packAdded": "{amount} zusätzliche Sendungen hinzugefügt.",
     "packCheck": "Zahlungsstatus prüfen",
     "recipientsLeft": "{amount} Sendungen übrig",
-    "inboxUnavailable": "Einige Posteingangszahlen sind nicht verfügbar. Aktualisiere die Ansicht."
+    "inboxUnavailable": "Einige Posteingangszahlen sind nicht verfügbar. Aktualisiere die Ansicht.",
+    "chooseWebmailAddress": "Webmail-Adresse einrichten"
   },
   "cloudComingSoon": {
     "title": "Verwaltete E-Mail",
@@ -396,7 +398,9 @@
       "region": "Region",
       "username": "SMTP-Benutzername",
       "password": "SMTP-Passwort",
-      "perDomainNote": "Gilt für alle Domains. Das Routing pro Domain und die DKIM- / MAIL FROM-Einträge des Anbieters für jede Domain werden nach der Installation im Reiter „Versand“ konfiguriert."
+      "perDomainNote": "Gilt für alle Domains. Das Routing pro Domain und die DKIM- / MAIL FROM-Einträge des Anbieters für jede Domain werden nach der Installation im Reiter „Versand“ konfiguriert.",
+      "toggle": "Ausgehende E-Mails über einen E-Mail-Anbieter weiterleiten (Relay)",
+      "hint": "Empfohlen. Versand über vertrauenswürdige IPs eines Anbieters — IPs neuer Server stehen oft auf Blocklisten und viele Hoster blockieren den ausgehenden Port 25. Der Empfang verbleibt auf diesem Server."
     },
     "startFailed": "Die Einrichtung der E-Mail-Engine konnte nicht gestartet werden.",
     "startFailedFallback": "Verbindung zum Starten der Einrichtung fehlgeschlagen. Überprüfen Sie den SSH-Zugriff und versuchen Sie es erneut."

@@ -308,7 +308,9 @@
     "noTraffic": "No traffic recorded yet",
     "noVisitors": "No visitors yet",
     "waitingRequests": "Waiting for requests",
-    "noTransfer": "No transfer yet"
+    "noTransfer": "No transfer yet",
+    "uniqueIPs": "Unique IPs",
+    "uniqueIPsSubtext": "{pct}% of total"
   },
   "analytics": {
     "loadFailed": "Couldn't load traffic analytics",

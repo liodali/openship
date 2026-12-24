@@ -853,7 +853,8 @@
       "domains": "Domínios e HTTPS automático",
       "backups": "Backups agendados e restauração",
       "automation": "Acesso por API, SDK e CLI"
-    }
+    },
+    "checkingAccessHint": "Você pode inserir os dados de SSH enquanto verificamos este workspace."
   },
   "hub": {
     "addPlan": "Adicionar plano",

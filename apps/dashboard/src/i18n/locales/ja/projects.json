@@ -249,7 +249,9 @@
     "noTraffic": "まだトラフィックが記録されていません",
     "noVisitors": "まだ訪問者がいません",
     "waitingRequests": "リクエストを待機中",
-    "noTransfer": "まだ転送がありません"
+    "noTransfer": "まだ転送がありません",
+    "uniqueIPs": "ユニーク IP",
+    "uniqueIPsSubtext": "全体の {pct}%"
   },
   "analytics": {
     "loadFailed": "トラフィック分析を読み込めませんでした",

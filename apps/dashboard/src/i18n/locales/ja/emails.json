@@ -151,7 +151,8 @@
       "running": "稼働中",
       "failed": "デプロイに失敗しました"
     },
-    "engineStates": { "ready": "準備完了",
+    "engineStates": {
+      "ready": "準備完了",
       "connecting": "VM への接続待ち",
       "access_denied": "インストーラーのアクセスが拒否されました",
       "awaiting_domain": "ドメインの確認待ち",
@@ -242,7 +243,8 @@
     "packAdded": "送信枠を{amount}回分追加しました。",
     "packCheck": "支払い状況を確認",
     "recipientsLeft": "残り{amount}回",
-    "inboxUnavailable": "一部の受信件数を取得できません。更新して再試行してください。"
+    "inboxUnavailable": "一部の受信件数を取得できません。更新して再試行してください。",
+    "chooseWebmailAddress": "ウェブメールのアドレスを設定"
   },
   "cloudComingSoon": {
     "title": "マネージドメール",
@@ -396,7 +398,9 @@
       "region": "リージョン",
       "username": "SMTP ユーザー名",
       "password": "SMTP パスワード",
-      "perDomainNote": "すべてのドメインに適用されます。ドメインごとのルーティングおよび各ドメインのプロバイダー DKIM / MAIL FROM レコードは、インストール後に「送信」タブで設定します。"
+      "perDomainNote": "すべてのドメインに適用されます。ドメインごとのルーティングおよび各ドメインのプロバイダー DKIM / MAIL FROM レコードは、インストール後に「送信」タブで設定します。",
+      "toggle": "メールプロバイダー経由で送信メールをリレーする",
+      "hint": "推奨。プロバイダーの信頼できる IP 経由で送信します。新規サーバーの IP はブロックリストに登録されていることが多く、多くのホストが送信ポート 25 をブロックしています。受信はこのサーバー上で行われます。"
     },
     "startFailed": "メールエンジンのセットアップを開始できませんでした。",
     "startFailedFallback": "セットアップを開始するための接続に失敗しました。SSH アクセスを確認して再試行してください。"

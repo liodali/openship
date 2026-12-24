@@ -249,7 +249,9 @@
     "noTraffic": "Aucun trafic enregistré pour le moment",
     "noVisitors": "Aucun visiteur pour le moment",
     "waitingRequests": "En attente de requêtes",
-    "noTransfer": "Aucun transfert pour le moment"
+    "noTransfer": "Aucun transfert pour le moment",
+    "uniqueIPs": "IP uniques",
+    "uniqueIPsSubtext": "{pct} % du total"
   },
   "analytics": {
     "loadFailed": "Impossible de charger les analyses de trafic",
