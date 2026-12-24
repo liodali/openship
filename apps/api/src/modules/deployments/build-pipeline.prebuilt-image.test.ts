@@ -1368,11 +1368,13 @@ describe("single-app prebuilt release-image pipeline", () => {
         async () => stored.map(row => ({ ...row })) as never,
       );
       vi.mocked(repos.service.syncFromCompose).mockImplementation(
-        async (_projectId: unknown, payload: Array<Record<string, unknown>>) => {
+        async (...args: unknown[]) => {
+          const payload = args[1] as Array<Record<string, unknown>>;
           for (const incoming of payload) {
             const row = stored.find(r => r.name === incoming.name);
             if (row) Object.assign(row, incoming);
           }
+          return stored as never;
         },
       );
       return stored;
@@ -1401,7 +1403,7 @@ describe("single-app prebuilt release-image pipeline", () => {
 
     afterEach(() => {
       vi.mocked(repos.service.listByProject).mockReset().mockResolvedValue([] as never);
-      vi.mocked(repos.service.syncFromCompose).mockReset().mockResolvedValue(undefined);
+      vi.mocked(repos.service.syncFromCompose).mockReset().mockResolvedValue([] as never);
     });
 
     it("replays only the targeted service, preserving a sibling edited after admission", async () => {

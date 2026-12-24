@@ -56,7 +56,7 @@ import { readCliInstall, writeCliInstall, type CliInstall } from "../lib/cli-ins
 import { ensureCliPayload } from "../lib/cli-payload";
 import { ensureNodeRuntime, writeLauncher } from "../lib/node-runtime";
 import { runUpdateWorker, UPDATE_WORKER } from "../lib/update-worker";
-import { applyOnlyArgv, isReexecChild, REEXEC_ENV } from "../lib/update-reexec";
+import { applyOnlyArgv, freshInvocation, isReexecChild, REEXEC_ENV, TARGET_VERSION_ENV } from "../lib/update-reexec";
 import {
   readSourceInstall,
   rebuildFromSource,

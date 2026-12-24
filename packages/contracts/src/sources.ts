@@ -83,6 +83,9 @@ export const SourceScanSchema = Type.Object(
     runtimeImage: EnsureProjectBody.properties.runtimeImage,
     composePath: Type.Optional(Type.String()),
     volumes: EnsureProjectBody.properties.volumes,
+    // Declared `domains[]` (openship.json) normalized to the project's
+    // endpoint shape — the source workflow passes it through to the deploy.
+    publicEndpoints: EnsureProjectBody.properties.publicEndpoints,
     routing: EnsureProjectBody.properties.routingConfig,
     releaseCommands: EnsureProjectBody.properties.releaseCommands,
     roles: EnsureProjectBody.properties.roles,
