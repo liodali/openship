@@ -34,7 +34,19 @@ import {
   type DiscoveryTlsProvider,
 } from "@repo/core";
 import type { Database } from "../client";
-import { domain, hostedDnsRecord, orphanedResource, project, service, ingressConnection, ingressHostname } from "../schema";
+import {
+  discoveryBinding,
+  discoverySettings,
+  credential,
+  domain,
+  hostedDnsRecord,
+  orphanedResource,
+  project,
+  service,
+  ingressConnection,
+  ingressHostname,
+  servers,
+} from "../schema";
 import { assertProjectConfigurationWritable, withProjectConfigurationWrite } from "./project-work-admission";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
