@@ -185,11 +185,11 @@ export const serverInstallationDependencies: NonNullable<ServerDependencies["ins
             // reinstall it. Probe first and skip a healthy Docker daemon, even if
             // config.reinstall was intended for the requested Edge component.
             if (!explicitlyRequested.has(name)) {
-              const healthy = await withServerExecution(ctx.organizationId, serverId, async (executor) => {
+              const status = await withServerExecution(ctx.organizationId, serverId, async (executor) => {
                 const statuses = await checkComponents(executor, [name]);
                 return statuses[0];
               });
-              if (dependency?.healthy === true) {
+              if (status?.healthy === true) {
                 // Name the engine that exists, not the component's key: on a
                 // Podman host the "docker" dependency is satisfied by Podman's
                 // compat surface, and "docker is already ready" is a lie the
@@ -197,7 +197,7 @@ export const serverInstallationDependencies: NonNullable<ServerDependencies["ins
                 appendSetupLog(
                   session.id,
                   name,
-                  `${dependency.engine ?? name} is already ready; dependency satisfied`,
+                  `${status.engine ?? name} is already ready; dependency satisfied`,
                 );
                 updateComponentProgress(session.id, name, "installed");
                 continue;

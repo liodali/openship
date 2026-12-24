@@ -1873,6 +1873,41 @@ type CloudDnsDestination =
   | { kind: "managed"; workspaceId: string }
   | { kind: "connected"; server: Server };
 
+/**
+ * The managed workspace DNS should be configured against for THIS project (and
+ * an explicitly selected server), or null when DNS belongs to the operator's
+ * own provider. Ordering rules: an explicit server selection must MATCH the
+ * project's workspace, a selected stage of the live release must not have moved
+ * workspaces, and a server answer outranks the billing-owner default.
+ */
+async function managedDnsWorkspaceId(organizationId: string, project?: Project, serverId?: string): Promise<string | null> {
+  if (serverId) {
+    const workspaceId = (await workspaceForServer(organizationId, serverId)).workspace?.id ?? null;
+    if (project?.workspaceId && workspaceId !== project.workspaceId)
+      throw new AppError("Choose the project's managed server to configure DNS.", 409, "CLOUD_WORKSPACE_TARGET_CONFLICT");
+    return workspaceId;
+  }
+  if (project?.workspaceId) return project.workspaceId;
+  if (project?.serverId) return (await workspaceForServer(organizationId, project.serverId)).workspace?.id ?? null;
+
+  if (project) {
+    const release = await findActiveDeployment(project);
+    const target = release?.meta as { serverId?: string; managedWorkspaceId?: string; deployTarget?: string } | null;
+    if (target?.serverId) {
+      const workspaceId = (await workspaceForServer(organizationId, target.serverId)).workspace?.id;
+      if (target.managedWorkspaceId && target.managedWorkspaceId !== workspaceId)
+        throw new AppError("The active deployment's managed server changed. Select a server before configuring DNS.", 409, "CLOUD_WORKSPACE_TARGET_CONFLICT");
+      if (workspaceId || target.deployTarget !== "cloud") return workspaceId ?? null;
+    } else if (target?.managedWorkspaceId) {
+      return (await requireCloudWorkspace(organizationId, target.managedWorkspaceId)).id;
+    }
+  } else {
+    const owner = await cloudBillingOwner(organizationId);
+    if (owner.workspaceId) return owner.workspaceId;
+  }
+  throw new AppError("Choose a managed server before setting up this domain's DNS.", 409, "CLOUD_DOMAIN_SERVER_REQUIRED");
+}
+
 async function resolveCloudDnsDestination(
   organizationId: string,
   project?: Project,

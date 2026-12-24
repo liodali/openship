@@ -16,7 +16,6 @@ import { credential } from "./credential";
 import { service } from "./service";
 import { webhookSource } from "./webhook-source";
 import { servers } from "./servers";
-import { credential } from "./credential";
 
 // A hosted alias can outlive the deployment that created it. Retain the exact
 // provider identity independently of release history and the current zone list.

@@ -41,6 +41,7 @@ import {
 } from "@repo/platform/engine/lib/notification-x";
 import { canReceiveNotification } from "./notification-access";
 import { notificationPreferenceAllows } from "./notification-preferences";
+import { isCpuSaturated, isLoopSaturated } from "./event-loop-pressure";
 
 /* ─── Render helpers ─────────────────────────────────────────────────────── */
 
