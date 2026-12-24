@@ -14,6 +14,8 @@
  */
 
 import { reportCaughtError as observeCaughtError } from "@repo/core/diagnostics";
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import type { AmbientGitVia, BuildConfig } from "../types";
 import { shellQuote } from "@repo/core";
 
@@ -342,11 +344,16 @@ function scopedTokenInvocation(auth: GitCloneAuth): GitCloneInvocation {
     ...(sshCommand ? ([ ["protocol.ssh.allow", "always"] ] as [string, string][]) : []),
     // A redirected clone must not carry credentials to another origin/path.
     ["http.followRedirects", "false"],
-    // Transport rewrites contain no secret. Private SSH submodules can use the
-    // credential only after becoming HTTPS requests inside its scope.
-    [`url.${base}.insteadOf`, `git@${url.hostname}:`],
-    [`url.${base}.insteadOf`, `ssh://git@${url.hostname}/`],
-    [`url.${base}.insteadOf`, `ssh://${url.hostname}/`],
+    // Transport rewrites contain no secret. Without a build SSH identity, private
+    // SSH submodules can use the credential only after becoming HTTPS requests
+    // inside its scope. With one, leave SSH URLs alone so they reach that config.
+    ...(sshCommand
+      ? []
+      : ([
+          [`url.${base}.insteadOf`, `git@${url.hostname}:`],
+          [`url.${base}.insteadOf`, `ssh://git@${url.hostname}/`],
+          [`url.${base}.insteadOf`, `ssh://${url.hostname}/`],
+        ] as [string, string][])),
     // The opposite rewrite, https:// to ssh, is a common user setting that this
     // clone must not follow: only HTTPS is allowed above, so git would fail with
     // "transport 'ssh' not allowed". Git applies the longest matching insteadOf,
