@@ -24,6 +24,26 @@ import { synchronizeGitHubRun } from "./github-sync";
 
 export { requestsOpenshipRunner } from "./github-runner-labels";
 
+/* Why a queued job did not dispatch on the last reconciliation pass. Rare, and
+ * `diagnostics.warn` prints unconditionally (console even when the remote
+ * reporter is off), which is exactly the visibility the incident lacked: jobs
+ * sat undispatched for hours because every skip was a silent `continue`. */
+const dispatchSkips = new Map<string, string>();
+
+function noteDispatchSkip(jobId: string, workflowId: string, reason: string) {
+  if (dispatchSkips.get(jobId) === reason) return;
+  dispatchSkips.set(jobId, reason);
+  diagnostics.warn(
+    "actions/github-runners",
+    `GitHub job is not dispatching (${reason})`,
+    `job=${jobId} workflow=${workflowId}`,
+  );
+}
+
+function clearDispatchSkip(jobId: string) {
+  dispatchSkips.delete(jobId);
+}
+
 const owner = `github-runners-${randomUUID()}`;
 const idleMs = 10 * 60_000;
 
