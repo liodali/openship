@@ -4,6 +4,433 @@ All notable changes to OpenShip. Versions follow [semver](https://semver.org).
 The in-app updater shows recommended and critical advisories from `release-advisories.json`.
 Runtime security notices use the signed feed published from `security-advisories.json`.
 
+<!-- Fork releases (liodali/openship). Entries below the fork banner describe
+     fork-specific releases; upstream version entries follow under their own headers. -->
+
+## 2.1.2-fork.1
+
+**Upstream v2.1.2 merged** (574 commits since the fork base — cloud destinations,
+startup-stability checks, updater rollback/recovery, security hardening, backup
+safety) with every fork feature preserved: OpenTofu http state backend,
+in-container readiness probes, discovery TLS, edge transaction contexts,
+native state migration renumbered 0269-0276.
+
+---
+
+## Fork release history (1.0.2-fork.N and earlier)
+## 1.0.2-fork.5
+
+Fix routing transaction context retention on Node 22. Each short-lived Nginx
+provider previously enabled its own AsyncLocalStorage instance without disabling
+it, retaining context stores and increasing the propagation cost of later async
+work. Providers now share one store with isolated per-provider transaction maps;
+completed transactions still invalidate and clear their file caches.
+
+### Validation
+
+- Isolated reproduction on deployed Node 22.23.4: 500 transactions retained 500
+  stores before the fix and zero additional stores after it. The comparison uses
+  an in-memory module overlay in a separate process; it never attaches a debugger
+  to the running API or edits installed application files.
+- 355 routing tests pass, including same-provider concurrency/rollback and nested
+  operations on independent providers. Adapter typecheck and fork patch guard pass.
+- Production CPU/RSS trends still require observation after deployment; the
+  reproduction does not establish that this explains every observed spike.
+
+### Upgrade notes
+
+- Deploy the API image to apply this fix. No database migration or configuration
+  change is required. Existing retained contexts are cleared by replacing the API
+  process during the deployment.
+
+## 1.0.2-fork.4
+
+Fork release on top of 1.0.2-fork.3: the dashboard API's recurring CPU spike
+is gone — `GET /api/analytics/deployments` now aggregates in SQL instead of
+reducing up to 10k deployment rows in JS on every poll.
+
+### Performance
+
+- **Deployment stats aggregate in SQL** (`deployment.statsForProject`): the
+  analytics `deploymentStats` read paginated up to 10,000 full deployment
+  rows (every column, JSON meta decoded per row) and re-filtered the array
+  once per chart day — ~30 passes × 10k rows with two Date allocations per
+  row per day inside the predicate. An open project's monitoring tab polls
+  this every 60s, so it landed as a recurring CPU spike on the API container.
+  Two small queries now do the same work: one all-time totals row (`count` +
+  `FILTER` for success/failed/measured builds) and one `GROUP BY` UTC-date ×
+  status for the window.
+- **Output semantics preserved exactly**: all-time totals (not window-scoped),
+  `failed` counts ONLY the `failed` status, `no_changes` counts toward
+  all-time success but NOT the daily success column, average build duration
+  covers ready builds with a measured duration only, days without
+  deployments render as explicit zero buckets. Pinned by
+  `deployment-stats.repo.test.ts` (PGlite parity tests).
+
+### Upgrade notes
+
+- **API image only** (dashboard, edge and CLI unchanged). No migration.
+
+## 1.0.2-fork.3
+
+Fork release on top of 1.0.2-fork.2: patch-discovery scheduling closes its
+remaining pressure gaps — event-triggered sweeps respect the CPU gauge,
+pressure-skipped ticks keep watcher leases alive, and the event→sweep backlog
+is bounded.
+
+### Performance / stability
+
+- **Event sweeps respect CPU pressure** (`discovery-watch.ts`): a container
+  event burst firing into a saturated box used to launch a full fresh scan
+  (docker lists + SSH vhost reads + cert probes) regardless of load — only the
+  recurring cron tick consulted the gauge. The debounce now defers under
+  saturation, re-arming every 15s and RETAINING the pending sweep until the
+  gauge clears; the event that requested convergence is never dropped.
+- **Skipped ticks no longer cascade into watcher reconnects**: the cron body's
+  pressure skip dropped the watcher-lease renewal too, so ~3 skipped minutes
+  (lease 150s vs the 60s tick) expired every container-event subscription —
+  dropping each stream and reconnecting, with a fresh sweep per re-arm, as
+  pressure cleared. Skipped ticks now renew leases RENEW-ONLY (in-memory; no
+  runtime setup); arming new subscriptions waits for a clean tick.
+- **Bounded sweep backlog** (one in-flight sweep + one owed rerun per server):
+  a burst landing during an in-flight sweep used to enqueue another full sweep
+  behind the per-server queue — serialization prevents overlap, not growth.
+  Mid-flight events now coalesce into a single rerun, rechecking pressure when
+  the in-flight sweep settles; a drained watcher schedules nothing.
+
+### Upgrade notes
+
+- **API image only** (dashboard, edge and CLI unchanged). No migration.
+
+## 1.0.2-fork.2
+
+Fork release on top of 1.0.2-fork.1: the Actions controller's GitHub workflow
+sync runs every 5 minutes after a success instead of every 30 seconds.
+
+### Performance / stability
+
+- **GitHub workflow sync cadence** (`finishGitHubSync` success delay 30s to
+  5 minutes): with N enabled workflows the old delay meant N syncs per
+  half-minute, each a DB read + an installation-token mint + a GitHub API call
+  + per-run DB writes. A 24h check on fork.1 showed the API settling at a flat
+  ~25% CPU with memory swinging 788MB to 1.4GB and the CPU-pressure gate firing
+  652 times a day; a CPU profile pointed at this loop as the largest named
+  workload. Webhook deliveries already converge run state on change, so the
+  poll is only the recovery path. Failed syncs keep their 60s retry.
+
+### Upgrade notes
+
+- **API image only** (dashboard, edge and CLI unchanged). No migration.
+
+## 1.0.2-fork.1
+
+Fork release on top of 1.0.2-fork.1 (fork base moves to upstream **v1.0.2** —
+the 1.0.1-fork.N line ended at fork.7): **upstream v1.0.2 merged** (340 commits —
+hosted/dedicated OpenShip Mail, provider-based Git connections with GitLab,
+project icons, edge controls and dashboard refresh, private BuildKit pulls,
+warm build-cache retention, env-value redaction in Dockerfiles/logs) on top
+of every fork feature.
+
+### Upstream features added
+
+- **OpenShip Mail**: shared MX discovery and webmail routing, hosted domain
+  setup unification, dedicated Webmail servers with mail-plan billing,
+  mail agents + assistant surfaces, delivery-failure visibility in Sent.
+- **Git**: provider-based connections (GitLab + switch), git provider
+  previews, webhook delivery scope.
+- **Platform**: project icon URL + cleanup, edge controls/deploy links,
+  Cloud Pages schema, private-registry failure explanations, BuildKit
+  probe fixes, warm build caches, environment values kept out of
+  Dockerfiles/logs.
+
+### Fork work carried through the merge
+
+- podman/SELinux compose patches, fork publishing workflows, pinned action
+  SHAs, vhost generation 7 (unbranded 503), discovery/TLS stack, org-wide
+  domains inventory, SSH-identity-aware git-clone, and the fork.5/fork.7
+  event-loop + CPU-pressure backpressure. patch-guard: all eleven patches
+  intact.
+- **Migration journal rebuilt for the colliding numbering**: both sides had
+  shipped migrations numbered 0231+. Upstream trunk stays canonical
+  (0231-0241); the fork's discovery/TLS chain renumbered to 0242-0248 with
+  `when` re-stamps after upstream's never-applied migrations, so fresh and
+  populated databases both converge through the same journal (the migration
+  chain test suite — 13 scenarios incl. populated DBs at arbitrary cutoffs —
+  passes; the fork TLS SQL is idempotent throughout, and one bare
+  `ADD COLUMN` was hardened to `ADD COLUMN IF NOT EXISTS`).
+- The fork's content-identical copies of upstream's icon migrations
+  (fork 0238/0239 = upstream 0231/0232) were dropped in favor of the
+  upstream files.
+
+### Upgrade notes
+
+- **API + dashboard + edge + CLI** all ship content changes this time. No
+  migration is required on boot: the api auto-applies the merged journal —
+  on the deployed fork database the upstream-only migrations apply
+  (idempotent, ordered), the fork's already-applied TLS migrations are
+  skipped by their `when` stamps.
+- Snapshot reconciliation before the next `drizzle-kit generate`: regenerate
+  the merged-state snapshot (upstream's meta snapshots supersede the fork
+  chain for indices where both sides wrote migrations).
+- Tests: platform 1050 passed / db 1157+ passed; tsc clean across
+  platform, db, core, contracts, adapters, api, cli, dashboard, web.
+
+## 1.0.1-fork.7
+
+Fork release on top of 1.0.1-fork.6: every heavy background poller now backs
+off under process-CPU pressure — the fix for the fork.5 regression where the
+loop-lag gate never fired and the box returned to a metronome-stable ~55%
+CPU burn with heap swings.
+
+### Performance / stability
+
+- **CPU-pressure gauge** (`engine/lib/event-loop-pressure`): 1s
+  `process.cpuUsage()` deltas over a ~5s window; `isCpuSaturated()` fires
+  when most of the window exceeds 40% of one core. Measured on the busy
+  deployment: the loop stalls are moderate and frequent (p50 8ms, p90 102ms,
+  only ~4% ≥250ms), so the lag gauge's 250ms threshold never trips while CPU
+  stays pinned — process CPU is the signal that catches steady churn.
+- **Both signals (lag + CPU) gate every heavy recurring entry point**,
+  skipping the pass under pressure: the actions controller tick (now gates
+  pass *start*, not just the next wait), the ingress controller sweep, the
+  discovery sweep cron run (per-server docker lists, vhost reads, cert
+  probes), the health-watch sweep, and the notification runner tick.
+- Every skipped path is durable by design (leases, queues, incident
+  hysteresis) — deferral delays, never loses. The behavior self-balances:
+  background work runs while the box is idle, yields while the dashboard
+  consumes CPU, resumes when load drops.
+- The actions quiescence test stubs the gauge module: the gauges own
+  process-lifetime unref'd timers that are not controller timers.
+
+### Upgrade notes
+
+- **API image** (dashboard/edge/CLI unchanged content-wise). No migration.
+- After updating, verify with `docker stats openship_api_1`: under a quiet
+  dashboard the CPU should sit well below the previous ~55% pin, rising only
+  in short bursts when background passes run; memory should plateau instead
+  of swinging gigabytes.
+
+## 1.0.1-fork.6
+
+Fork release on top of 1.0.1-fork.5: the compose template stops chaining the
+edge (and dashboard) to the api via `depends_on` — the fix for the recurring
+"update breaks the edge, reinstall it again" loop on rootless podman hosts.
+
+### CLI / compose install
+
+- **No more edge→api dependency chaining** (`apps/cli/src/lib/compose.ts`):
+  on podman hosts (where the `docker` command is a shim to rootless podman and
+  compose is podman-compose), every `depends_on` becomes a hard podman
+  dependency, and podman refuses to remove a container that dependents
+  reference. Chaining `edge → api (service_healthy)` therefore made EVERY api
+  recreate — i.e. every `openship update` — require removing the edge first,
+  which podman-compose 1.5.0 handles by failing the recreate
+  ("dependent containers must be removed first") and starting the OLD
+  container anyway while exiting 0: the update reported success while the
+  edge stayed stale or was left removed-and-not-recreated. The edge boots
+  from its baked nginx.conf plus mounted vhosts with loopback upstreams —
+  there was never a real startup coupling; the chaining (48bdcd385) was an
+  update-readiness gate. api keeps its postgres/redis `depends_on` (fresh-
+  install boot ordering; those base images rarely change).
+- **Real edge healthcheck** (curl `127.0.0.1:9145/health` against the baked
+  mgmt API; curl ships in the edge image): restores the readiness signal the
+  removed chaining approximated — compose `--wait` (docker hosts) now gates
+  updates on a SERVING edge, and `docker/podman ps` shows (un)healthy
+  instead of a crash-looping edge reading as success.
+
+### Upgrade notes
+
+- **CLI image only** (api/dashboard/edge images unchanged). No migration.
+- After updating the CLI, the next `openship update` / `openship up`
+  regenerates `~/.openship/compose/docker-compose.yml` without the chaining
+  and with the edge healthcheck. Existing installs on podman hosts that were
+  hand-patched already need nothing further; existing docker-host installs
+  pick the fix up on the same regenerate.
+- Rollout verified live on the fork's rootless-podman VPS:
+  `docker compose up -d --force-recreate api` now recreates cleanly (it
+  previously failed the dependent-container removal and kept the stale
+  container), and the recreated edge reports (healthy) under podman.
+
+## 1.0.1-fork.5
+
+Fork release on top of 1.0.1-fork.4: the Actions controller no longer pins the
+process event loop — the single most impactful reliability fix for busy
+deployments, where the dashboard degraded to 15–30s responses with random 503s
+on auth endpoints.
+
+### Performance / stability
+
+- **Self-pacing Actions controller tick** (`actions/lifecycle`): the controller
+  shares one event loop with the HTTP server, and its fixed 3s tick kept
+  re-firing while a pass was still expensive (slow GitHub, GC pressure, a busy
+  loop). The loop never drained, so interactive requests queued behind
+  background churn: session lookups and Redis calls overran their deadlines
+  (`EVALSHA timed out` warnings are loop-starvation artifacts, not Redis
+  faults), pg-pool connections timed out, and container-events watchers
+  unsubscribed on lease expiry in a self-sustaining sweep-retry churn. The
+  tick's wait is now derived from observed pressure — never shorter than the
+  old 3s, never shorter than the pass itself took, and while the loop is
+  saturated at least 15s (30s ceiling) — so interactive traffic always wins
+  the loop and background throughput is what gets sacrificed first.
+- **Event-loop pressure gauge** (`engine/lib/event-loop-pressure`): a cheap
+  250ms drift gauge exposing `eventLoopLagMaxMs()` / `isLoopSaturated()`.
+  Advisory backpressure for background loops — critical safety work (incident
+  handling, lease expiry) must never gate on it.
+
+### Upgrade notes
+
+- Rebuild/update the **API image only** (dashboard, edge, CLI unchanged). No
+  migration. Safe to roll back to fork.4.
+- After updating, verify recovery with `docker stats openship_api_1`: CPU
+  should sit in the single digits with a quiet estate (the disease was a
+  metronome-stable ~60% single-core burn), and memory should plateau rather
+  than ratchet.
+
+## 1.0.1-fork.4
+
+Fork release on top of 1.0.1-fork.3: discovery TLS can now see and repair vhost
+certificate-path drift, the shared wildcard renewal gate no longer pins to a
+stopped requester, and each discovered service gets a Configure TLS drawer —
+the first UI for managed TLS configuration.
+
+### Discovery TLS
+
+- **Vhost certificate-path drift detection and repair** (the fork.3 canary
+  follow-up): a new adapter signal (`readVhostCertSelection`) reads the managed
+  vhost's emitted `ssl_certificate` directive and classifies it against the
+  expected exact/shared source — expected / confirmed drift / no TLS listener /
+  no managed route; an unreadable conf throws (unproven is never drift). Both
+  decision paths consume it: the `tls/ensure` skip now requires the vhost's
+  configured selection to match (confirmed drift queues durable work), and the
+  periodic certificate audit enqueues the same worker when files agree with
+  inventory but the vhost points elsewhere — repair re-registers the route
+  without requesting any new certificate. Bounded (5 rows/sweep), cursor-fair,
+  transient read failures wait for the next pass.
+- **Shared wildcard renewal unpinned from a stopped requester**: the dispatch's
+  fresh-backend gate selects an eligible running consumer (original requester
+  first, then row-authorized siblings); an all-stopped set defers with a
+  pattern-scoped reason. One stopped consumer no longer blocks a shared renewal.
+- **Configure TLS UI**: per-service drawer (provider select; Cloudflare saved-
+  credential selector showing names, zone id, discrete validity values; declared
+  wildcard + policy provenance; desired-vs-installed provider during a
+  transition; expiry; durable operation state/reason; service addressing and the
+  controlling labels) plus a server-level default-provider control (new
+  enrollments only). Separate Save (server:admin) and Ensure/Retry
+  (server:write) actions; preflight failures show inline with the draft
+  retained; i18n across all 10 locales.
+
+### Upgrade notes
+
+- Rebuild/update the **API and dashboard** images (edge and CLI unchanged). No
+  migration (no schema change). Safe to roll back to fork.3 images; the only
+  persisted additions are durable operations the audit may enqueue, which the
+  fork.3 reuse path completes harmlessly.
+- Remote validation list (drift repair, audit path, healthy-skip regression,
+  mixed stopped-requester renewal, drawer UI) is in the fork validation recap.
+
+## 1.0.1-fork.3
+
+Fork release on top of 1.0.1-fork.2: one discovery TLS correctness fix found by
+remote Podman canary validation — TLS reuse must prove the route serves the
+material, not merely that the resolver can read it.
+
+### Discovery TLS
+
+- Shared-wildcard reuse now activates the REQUESTING child too. The reuse
+  dispatch's health read resolves through certDir, so an inherited
+  parent-wildcard pair satisfies the read the moment any consumer installed
+  it — a child whose live vhost still served its enrollment bootstrap pair
+  read as healthy without serving the pattern, and the reuse path skipped its
+  activation. Activation is an idempotent route re-register, so the child now
+  joins the fan-out unconditionally and "reused" keeps meaning every
+  authorized consumer SERVES the pattern.
+- Exact Cloudflare Origin CA reuse re-registers the route before completing
+  (`activateServerDomainCert`): readable material is not served material — a
+  vhost left on bootstrap (or a route lost after a partial install) is
+  repaired at completion instead of being recorded as active.
+- `tls/ensure` now returns `skipped`/`already_valid` for healthy
+  Cloudflare-managed material (exact and shared wildcard sources) when the
+  domain's recorded certificate identity EQUALS the edge read fingerprint and
+  the certificate is comfortably valid. A bootstrap or foreign pair never
+  skips, and a first-contact domain without recorded identity still queues —
+  matching the documented ensure contract for both providers.
+
+### Upgrade notes
+
+- Rebuild/update the API image; dashboard, edge and CLI are unchanged. No
+  migration (no schema change). Safe to roll back to fork.2 images; the only
+  persisted additions are skip decisions, which carry no state.
+
+## 1.0.1-fork.2
+
+Fork release on top of the upstream v1.0.1 sync (1.0.1-fork.1): two discovery UX
+improvements — clickable service hostnames and a neutral, unbranded unavailable
+page for retained services.
+
+### Discovery
+
+- Service hostnames on the discovery cards are now external links (`https`, new
+  tab, `noopener noreferrer`) in every route phase — including the retained
+  unavailable form, so the operator can open exactly what a visitor sees without
+  leaving the card. Truncation, status badges and the action menu are preserved,
+  with hover and keyboard-focus styling plus a small external-link icon. Applies
+  to both the server overview and the dedicated `/discovery` page.
+
+### Edge
+
+- Replace the branded retained-service 503 page with a neutral, unbranded status
+  card: a generic icon, the heading "Application temporarily unavailable" and one
+  line "Please try again in a moment." No product name, logo, footer, links or
+  claims about the backend's internal state; light and dark appearances with
+  accessible contrast, inline styles and SVG only. HTTP 503, no-store caching,
+  TLS and ACME challenge handling, and operator custom pages are unchanged.
+- Bump `VHOST_GENERATION` to 7 so existing retained vhosts receive the new page
+  through the supported reconciliation paths: the API startup/deploy sweep
+  re-renders vhosts stamped below 7 from their saved route state, and discovery
+  repair upgrades a retained vhost in place on its next pass — no stop/start
+  cycle required.
+
+### Upgrade notes
+
+- Rebuild/update the API and dashboard images; the edge image and CLI are
+  unchanged. After `openship update`, the generation-7 sweep converts existing
+  retained vhosts on API startup.
+## 0.9.12-fork.4
+
+### Security
+
+- Edge: build OpenResty 1.31.9.1 (nginx 1.31.9) from the pinned, sha256-verified upstream
+  commit to pick up the 2026-11-18 nginx security release — ten CVEs including the HTTP/2
+  RCEs CVE-2026-123007 / CVE-2026-123633 ("nginx2root", public PoC + container-escape
+  chain). The official OpenResty 1.31.9.1 tag/image is not published yet
+  (openresty/openresty#1166), so the edge Dockerfile compiles it with the official
+  docker-openresty Alpine recipe until then; the real-image E2E suites build and test the
+  same stage. Reverts to a one-line `FROM openresty/openresty:1.31.9.1-alpine` when the
+  official image lands.
+
+## 0.9.12-fork.3
+
+### Discovery
+
+- Add a dedicated Discovery sidebar page with a server selector and direct server
+  links. Keep discovery accessible while container-engine health checks are pending
+  or failing, and clear stale data when switching accounts or workspaces.
+- Validate rescan summaries before reporting success and surface partial scan,
+  reconciliation, and repair failures.
+
+### Edge
+
+- Serve an Openship-branded "Application temporarily unavailable" page with HTTP
+  503 and no-store caching for retained discovered services. Preserve HTTPS and
+  challenge handling, and upgrade existing retained vhosts through discovery repair
+  without requiring another stop/start cycle.
+
+### Podman
+
+- Disable SELinux labeling for the API container so it can access the mounted
+  Podman socket on SELinux-enforcing hosts, restoring container operations and
+  lifecycle-event monitoring.
+
 ## 2.1.2
 
 ### Backups and restores
