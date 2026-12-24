@@ -9,6 +9,18 @@ export function normalizeSshTransport(value: unknown): SshTransport {
   throw new Error("Unsupported SSH transport. Choose direct SSH or Cloudflare Access.");
 }
 
+/** Which network layer an SSH connection dials through. Ordinary SSH over a
+ *  tailnet address is still the direct transport — Tailscale is the network,
+ *  not the authentication. Native Tailscale SSH is NOT this (it intercepts
+ *  port 22 with its own auth and is a separate capability). */
+export type SshConnectionNetwork = "default" | "tailscale";
+
+export function normalizeSshConnectionNetwork(value: unknown): SshConnectionNetwork {
+  if (value == null || value === "default") return "default";
+  if (value === "tailscale") return "tailscale";
+  throw new Error("Unsupported connection network. Choose default or Tailscale.");
+}
+
 export function cloudflareSshUrl(host: string): string {
   // Cloudflare Access needs a public application hostname, not a URL, an IP,
   // or OpenSSH substitutions. The same validation protects both ssh clients.
@@ -58,8 +70,22 @@ export function assertSshDestination(config: {
   port?: number;
   sshJumpHost?: string;
   sshTransport?: string | null;
+  connectionNetwork?: string | null;
 }): void {
   const transport = normalizeSshTransport(config.sshTransport);
+  const connectionNetwork = normalizeSshConnectionNetwork(config.connectionNetwork);
+  if (connectionNetwork === "tailscale") {
+    // Tailscale is the network layer under ordinary direct SSH. It has no
+    // semantics together with Cloudflare Access (an application-hostname
+    // transport) or a jump host (a separate pre-tunnel hop) — those
+    // combinations were never routed and must not silently mean "direct".
+    if (transport !== "direct") {
+      throw new Error("A Tailscale connection uses direct SSH, not Cloudflare Access.");
+    }
+    if (config.sshJumpHost?.trim()) {
+      throw new Error("Choose either Tailscale or a jump host for this SSH connection.");
+    }
+  }
   if (transport === "cloudflare") {
     cloudflareSshUrl(config.host);
     if (config.sshJumpHost?.trim()) {
@@ -92,6 +118,7 @@ export function assertSshSettings(settings: {
   sshJumpHost?: string | null;
   sshArgs?: string | null;
   sshTransport?: string | null;
+  connectionNetwork?: string | null;
 }): void {
   assertSshDestination({
     host: settings.sshHost?.trim() ?? "",
@@ -99,6 +126,7 @@ export function assertSshSettings(settings: {
     port: settings.sshPort ?? 22,
     sshJumpHost: settings.sshJumpHost?.trim() || undefined,
     sshTransport: settings.sshTransport,
+    connectionNetwork: settings.connectionNetwork,
   });
   parseSshTuningArgs(settings.sshArgs);
 }
