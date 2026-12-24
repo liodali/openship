@@ -1235,6 +1235,12 @@
     "help": "Usa tu nombre de host de Cloudflare Access y las credenciales SSH del servidor. Inicia sesión en Cloudflare en el equipo que ejecuta OpenShip. La aplicación de Windows incluye el cliente; las demás instalaciones necesitan cloudflared.",
     "openAccess": "Abrir Cloudflare Access"
   },
+  "connectionNetwork": {
+    "label": "Red",
+    "default": "Red directa",
+    "tailscale": "Tailscale",
+    "help": "Llega al servidor a través de Tailscale: introduce su dirección tailnet (100.64.0.0/10 o un nombre MagicDNS) con sus credenciales SSH normales. El host del controlador debe estar unido a la tailnet. No se usa el SSH nativo de Tailscale en el puerto 22."
+  },
   "acquire": {
     "connected": {
       "label": "Conectar tu servidor",

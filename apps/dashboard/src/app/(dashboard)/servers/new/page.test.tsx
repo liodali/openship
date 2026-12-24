@@ -113,6 +113,9 @@ it.each([false, true])("opens managed plans from one compact action while retain
     ["Hetzner Cloud", "/servers/new?provider=hetzner-cloud#server-connection"],
     ["DigitalOcean", "/servers/new?provider=digitalocean#server-connection"],
     ["OVHcloud", "/servers/new?provider=ovh#server-connection"],
+    // Guide-only connection provider: an existing VPS/VDS over SSH (or SSH
+    // over Tailscale) — no compute adapter, so no /providers page.
+    ["Contabo", "/servers/new?provider=contabo#server-connection"],
   ]);
   expect(h.providers).not.toHaveBeenCalled();
   expect(h.purchaseProviders).not.toHaveBeenCalled();

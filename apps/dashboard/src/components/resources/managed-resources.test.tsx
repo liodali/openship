@@ -70,6 +70,7 @@ const pool = (id: string, name: string, cpu = 2): ServerInfo => ({
   sshJumpHost: null,
   sshArgs: null,
   sshTransport: "direct",
+  connectionNetwork: "default",
   hostChannel: null,
   country: null,
   projectCount: 1,
