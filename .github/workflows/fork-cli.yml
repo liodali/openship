@@ -147,9 +147,12 @@ jobs:
         run: |
           # bun pm pack — no npm/node in the runner container.
           bun pm pack
-          cp ./*.tgz "$GITHUB_WORKSPACE/openship-cli.tgz"
+          # Exact filename, not a glob: a stray *.tgz here (an old artifact
+          # committed by accident once did) turns this cp into a multi-source
+          # copy and fails the pack step.
+          cp "openship-${CLI_VERSION}.tgz" "$GITHUB_WORKSPACE/openship-cli.tgz"
           # stable-named copy for the moving cli-latest release
-          cp ./*.tgz "$GITHUB_WORKSPACE/openship-cli-fork.tgz"
+          cp "openship-${CLI_VERSION}.tgz" "$GITHUB_WORKSPACE/openship-cli-fork.tgz"
 
       - name: Publish immutable release (cli-<version>-<sha>)
         env:
