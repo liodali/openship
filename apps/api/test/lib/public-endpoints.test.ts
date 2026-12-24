@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
+/* The fork gates synthesized free hostnames on a managed base domain
+ * (routing-domains.ts -> managedFreeRoutingAvailable). Upstream's synthesis
+ * expectations hardcode `opsh.io`, so give the real env module that base
+ * before it parses — suites that need the unset default stub it themselves. */
+vi.hoisted(() => {
+  process.env.HOST_DOMAIN = "opsh.io";
+});
+
 vi.mock("@repo/db", () => ({
   repos: {
     domain: {

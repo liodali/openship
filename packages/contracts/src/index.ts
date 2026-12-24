@@ -147,3 +147,4 @@ export * from "./providers";
 export * from "./provider-billing";
 export * from "./hosting-domains";
 export * from "./delivery-topology";
+export * from "./discovery";

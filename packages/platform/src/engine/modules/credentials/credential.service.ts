@@ -253,16 +253,6 @@ async function updateCredentialUnlocked(
   id: string,
   input: CredentialUpdate,
 ): Promise<SanitizedCredential> {
-  return createProvisionLock(`connection:token:${organizationId}:${id}`).run(() =>
-    updateCredentialUnlocked(organizationId, id, input),
-  );
-}
-
-async function updateCredentialUnlocked(
-  organizationId: string,
-  id: string,
-  input: { name?: string; selector?: string | null; values?: Record<string, string | undefined> },
-): Promise<SanitizedCredential> {
   const row = await repos.credential.findById(organizationId, id);
   if (!row) throw new NotFoundError("Credential", id);
   const provider = requireProvider(row.provider);

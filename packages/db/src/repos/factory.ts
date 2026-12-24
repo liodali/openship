@@ -25,6 +25,7 @@ export {
 import { createCloudSupportRepo } from "./cloud-support.repo";
 import { createCloudCustomerEmailRepo } from "./cloud-customer-email.repo";
 import { createRateLimitRepo } from "./rate-limit.repo";
+import { createTofuStateRepo } from "./tofu-state.repo";
 export { createCloudCustomerEmailRepo, type CloudCustomerEmailRepo, type CustomerEmail, type CustomerEmailInput, type CustomerPaymentEmail, type CustomerCancellationEmail } from "./cloud-customer-email.repo";
 import { createCloudWorkspaceRepo } from "./cloud-workspace.repo";
 export { createCloudWorkspaceRepo, type CloudWorkspace } from "./cloud-workspace.repo";
@@ -532,6 +533,7 @@ export function createRepositories(db: Database, encryption: ConfigurationEncryp
     cloudSupport: createCloudSupportRepo(db),
     cloudCustomerEmail: createCloudCustomerEmailRepo(db),
     rateLimit: createRateLimitRepo(db),
+    tofuState: createTofuStateRepo(db),
   } as const;
 }
 

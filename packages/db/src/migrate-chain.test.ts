@@ -278,27 +278,37 @@ describe("migration chain applies to an existing, populated database", () => {
     expect(await appliedMigrations(client)).toBe(total);
   });
 
-  test.each(["main", "provider-0246", "provider-0262"])("upgrades %s without skipping either migration history", async (history) => {
-    const prefix = migrationsPrefix(history === "main" ? 247 : history === "provider-0246" ? 249 : 265);
+  // Histories an operator's database can actually be in:
+  //  - "fork.11": the pre-sync fork numbering — shared history plus the fork's own
+  //    migrations (now renumbered 0269-0276) and NONE of upstream's 2.x block. This
+  //    is the exact state production is in before the first synced boot.
+  //  - "main": a plain truncated chain that already includes part of upstream's
+  //    block (deployment_registry_cleanup exists).
+  //  - "provider-drift": a history whose numbering drifted — two entries were
+  //    removed and later ones renumbered — the scheme older provider eras produced.
+  test.each(["fork.11", "main", "provider-drift"])("upgrades %s without skipping either migration history", async (history) => {
+    const prefix = migrationsPrefix(history === "fork.11" ? 250 : history === "main" ? 254 : 256);
     const { client, db } = await freshDb();
     try {
-      if (history !== "main") {
+      if (history === "provider-drift") {
         const path = join(prefix, "meta", "_journal.json");
         const preview: Journal = JSON.parse(readFileSync(path, "utf8"));
-        const timestamps = preview.entries.splice(245, 2);
-        for (const [i, entry] of preview.entries.slice(245).entries()) {
+        const timestamps = preview.entries.splice(254, 2);
+        for (const [i, entry] of preview.entries.slice(254).entries()) {
           entry.idx -= 2;
           if (i < 2) entry.when = timestamps[i]!.when;
         }
         writeFileSync(path, JSON.stringify(preview));
       }
       await migrate(db, { migrationsFolder: prefix });
-      expect(await tableExists(client, "deployment_registry_cleanup")).toBe(history === "main");
+      expect(await tableExists(client, "deployment_registry_cleanup")).toBe(history !== "fork.11");
       await client.exec("SET session_replication_role = replica");
       await client.exec("INSERT INTO env_var (id, project_id, key, value, is_secret) VALUES ('retained', 'p', 'KEY', 'encrypted-fixture', true)");
       await client.exec("SET session_replication_role = origin");
       await migrate(db, { migrationsFolder: MIGRATIONS_DIR });
       for (const table of ["compute_destination", "deployment_registry_cleanup", "hosted_dns_record"])
+        expect(await tableExists(client, table)).toBe(true);
+      for (const table of ["discovery_settings", "tofu_state"])
         expect(await tableExists(client, table)).toBe(true);
       for (const table of ["project", "service"]) await client.query(`SELECT runtime_install_command FROM ${table} LIMIT 0`);
       expect((await client.query("SELECT value FROM env_var WHERE id = 'retained'")).rows).toEqual([{ value: "encrypted-fixture" }]);

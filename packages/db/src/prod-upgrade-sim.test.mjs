@@ -1,6 +1,8 @@
-// Simulates the PROD upgrade: a database fully migrated by the FORK's journal
-// (fork-v1.0.2-fork.1^ tree) then migrated by the MERGED journal.
-// Verifies: (a) the upgrade applies cleanly, (b) final schema == fresh-merged schema.
+// Simulates the PROD upgrade: a database fully migrated by the FORK.11 journal
+// (the release production runs) then migrated by the MERGED journal.
+// Verifies: (a) the upgrade applies cleanly, (b) final schema == fresh-merged schema,
+// (c) the second boot is a no-op. Re-anchor this commit at every upstream sync:
+// it must be the fork release production actually runs.
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -13,11 +15,11 @@ import { execSync } from "node:child_process";
 const here = dirname(fileURLToPath(import.meta.url));
 const mergedDir = join(here, "..", "drizzle");
 
-// 1) Extract the fork.7 (pre-merge) drizzle dir to a temp folder.
+// 1) Extract the fork.11 (pre-merge) drizzle dir to a temp folder.
 const forkDir = mkdtempSync(join(tmpdir(), "osh-fork-drizzle-"));
 const repoRoot = join(here, "..", "..", "..");
 execSync(
-  `git -C ${repoRoot} archive 11212bbcd packages/db/drizzle | tar -x -C ${forkDir}`,
+  `git -C ${repoRoot} archive ffcd4109f packages/db/drizzle | tar -x -C ${forkDir}`,
   { stdio: "pipe" },
 );
 const forkMigrations = join(forkDir, "packages/db/drizzle");
