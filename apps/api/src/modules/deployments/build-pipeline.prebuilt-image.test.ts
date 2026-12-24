@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   findBuildSessionByDeploymentId: vi.fn(),
@@ -227,6 +227,15 @@ vi.mock("@repo/platform/engine/modules/deployments/compose/index", () => ({
   executeComposePipeline: vi.fn(),
   resolveProjectServicePreflightServices: vi.fn(async () => []),
   shouldUseProjectServicePipeline: vi.fn(async () => false),
+}));
+
+// Only the executor's gate on the guard is under test here; the guard's own
+// approval cryptography (fingerprints, handover images) is exercised by the
+// updates suites. Stubbing it lets the replay-exclusion tests drive a
+// security refresh through the real executor entry point.
+vi.mock("@repo/platform/engine/modules/updates/security-refresh-guard", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@repo/platform/engine/modules/updates/security-refresh-guard")>(),
+  assertSecurityRefreshConfiguration: vi.fn(async () => undefined),
 }));
 
 vi.mock("@repo/platform/engine/modules/backups/triggers/pre-deploy", () => ({
@@ -1342,6 +1351,176 @@ describe("single-app prebuilt release-image pipeline", () => {
     expect(executeComposePipeline).not.toHaveBeenCalled();
     expect(mocks.build).not.toHaveBeenCalled();
     expect(mocks.deploy).not.toHaveBeenCalled();
+  });
+
+  // Fork #47 regression, through the real executor entry point: the admission
+  // snapshot freezes every compose row of the project, but a deployment scoped
+  // to targetServiceIds must replay only its own rows — replaying a sibling's
+  // row would overwrite whatever was saved to it after admission.
+  describe("compose snapshot replay scoping", () => {
+    // Stateful service table: syncFromCompose applies the payload to the
+    // stored rows (upsert by name; removeMissing:false never deletes) and
+    // listByProject reads them back — the contract the executor's scoping
+    // relies on when it resolves target ids to names.
+    function useServiceTable(rows: Array<Record<string, unknown>>) {
+      const stored = rows.map(row => ({ ...row }));
+      vi.mocked(repos.service.listByProject).mockImplementation(
+        async () => stored.map(row => ({ ...row })) as never,
+      );
+      vi.mocked(repos.service.syncFromCompose).mockImplementation(
+        async (_projectId: unknown, payload: Array<Record<string, unknown>>) => {
+          for (const incoming of payload) {
+            const row = stored.find(r => r.name === incoming.name);
+            if (row) Object.assign(row, incoming);
+          }
+        },
+      );
+      return stored;
+    }
+
+    function serviceRow(name: string, image: string) {
+      return {
+        id: `svc-${name}`, name, kind: "compose", enabled: true,
+        projectId: "project-1", image, ports: [], environment: {} as Record<string, string>,
+        volumes: [], dependsOn: [],
+      };
+    }
+
+    function admissionRow(name: string, image: string, environment: Record<string, string> = {}) {
+      return { name, image, ports: [], dependsOn: [], environment, volumes: [] };
+    }
+
+    function multiServiceDeployment(meta: Record<string, unknown>, dep: Record<string, unknown> = {}) {
+      return deployment({ ...dep, meta: { ...snapshot(), serviceDeploymentMode: "services", ...meta } });
+    }
+
+    function replayedNames() {
+      const call = vi.mocked(repos.service.syncFromCompose).mock.calls.at(-1);
+      return (call?.[1] as Array<{ name: string }>).map(row => row.name);
+    }
+
+    afterEach(() => {
+      vi.mocked(repos.service.listByProject).mockReset().mockResolvedValue([] as never);
+      vi.mocked(repos.service.syncFromCompose).mockReset().mockResolvedValue(undefined);
+    });
+
+    it("replays only the targeted service, preserving a sibling edited after admission", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      // The table already holds the worker's post-admission state (image bump +
+      // environment edit saved after the snapshot below was taken); the
+      // snapshot still carries the admission-time values for both rows.
+      const stored = useServiceTable([
+        serviceRow("api", "api:1"),
+        { ...serviceRow("worker", "worker:2"), environment: { QUEUE: "edited" } },
+      ]);
+      await run(multiServiceDeployment({
+        targetServiceIds: ["svc-api"],
+        composeServices: [
+          admissionRow("api", "api:2"),
+          admissionRow("worker", "worker:1", { QUEUE: "admission" }),
+        ],
+      }, { trigger: "redeploy" }));
+      await drainDeploymentExecutions();
+      // Nonvacuous: the deployment itself ran to the compose pipeline cleanly.
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(repos.service.syncFromCompose).toHaveBeenCalledOnce();
+      const call = vi.mocked(repos.service.syncFromCompose).mock.calls[0];
+      expect(call[0]).toBe("project-1");
+      expect(replayedNames()).toEqual(["api"]);
+      expect(call[2]).toEqual({ removeMissing: false });
+      // The target took its snapshot value; the sibling kept the newer edit.
+      expect(stored.find(row => row.name === "api")).toMatchObject({ image: "api:2" });
+      expect(stored.find(row => row.name === "worker"))
+        .toMatchObject({ image: "worker:2", environment: { QUEUE: "edited" } });
+    });
+
+    it("replays every row for a forceAll deploy even when it named targets", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      const stored = useServiceTable([
+        serviceRow("api", "api:1"),
+        serviceRow("worker", "worker:1"),
+      ]);
+      await run(multiServiceDeployment({
+        targetServiceIds: ["svc-api"],
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }, { forceAll: true }));
+      await drainDeploymentExecutions();
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(replayedNames()).toEqual(["api", "worker"]);
+      expect(stored.find(row => row.name === "worker")).toMatchObject({ image: "worker:1" });
+    });
+
+    it("replays the whole snapshot for an untargeted deploy", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      const stored = useServiceTable([
+        serviceRow("api", "api:1"),
+        serviceRow("worker", "worker:1"),
+      ]);
+      await run(multiServiceDeployment({
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }));
+      await drainDeploymentExecutions();
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(replayedNames()).toEqual(["api", "worker"]);
+      expect(stored.find(row => row.name === "api")).toMatchObject({ image: "api:2" });
+    });
+
+    it("skips the replay when no target names a current row", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      const stored = useServiceTable([
+        serviceRow("api", "api:1"),
+        serviceRow("worker", "worker:2"),
+      ]);
+      await run(multiServiceDeployment({
+        targetServiceIds: ["svc-gone"],
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }, { trigger: "redeploy" }));
+      await drainDeploymentExecutions();
+      // The pipeline itself still ran — the empty replay is scoping, not failure.
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(repos.service.syncFromCompose).not.toHaveBeenCalled();
+      expect(stored.find(row => row.name === "worker")).toMatchObject({ image: "worker:2" });
+    });
+
+    it("skips the replay for a capacity adjustment", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      useServiceTable([serviceRow("api", "api:1"), serviceRow("worker", "worker:2")]);
+      await run(multiServiceDeployment({
+        capacityAdjustment: { key: "capacity-request", requestHash: "hash" },
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }));
+      await drainDeploymentExecutions();
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(repos.service.syncFromCompose).not.toHaveBeenCalled();
+    });
+
+    it("skips the replay for a security refresh", async () => {
+      vi.mocked(shouldUseProjectServicePipeline).mockResolvedValue(true);
+      vi.mocked(isMultiServiceRuntime).mockReturnValue(true);
+      useServiceTable([serviceRow("api", "api:1"), serviceRow("worker", "worker:2")]);
+      await run(multiServiceDeployment({
+        securityApproval: {
+          deploymentId: "deployment-1", approvedBy: "owner",
+          expiresAt: "2027-01-01T00:00:00Z", serviceId: "svc-api",
+          image: "api:2", environmentFingerprint: "fingerprint",
+        },
+        composeServices: [admissionRow("api", "api:2"), admissionRow("worker", "worker:1")],
+      }));
+      await drainDeploymentExecutions();
+      expect(executeComposePipeline).toHaveBeenCalledOnce();
+      expect(mocks.reportPipelineError).not.toHaveBeenCalled();
+      expect(repos.service.syncFromCompose).not.toHaveBeenCalled();
+    });
   });
 
   it.each([[true, true], [true, false], [false, true], [false, false]])("source services preserve saved build limits (Cloud: %s, configured: %s)", async (cloudMode, configured) => {
