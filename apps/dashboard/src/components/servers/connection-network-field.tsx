@@ -12,7 +12,11 @@ import { CustomSelect } from "@/components/ui/CustomSelect";
  * different SSH authentication. Shown only while the transport is direct SSH;
  * Cloudflare Access has no tailnet semantics.
  */
-export function ConnectionNetworkField({ value, onChange, disabled }: {
+export function ConnectionNetworkField({
+  value,
+  onChange,
+  disabled,
+}: {
   value: SshConnectionNetwork;
   onChange: (value: SshConnectionNetwork) => void;
   disabled?: boolean;
@@ -22,7 +26,9 @@ export function ConnectionNetworkField({ value, onChange, disabled }: {
   const copy = t.servers.connectionNetwork;
   return (
     <div>
-      <label htmlFor={id} className="block text-sm font-medium text-muted-foreground mb-1.5">{copy.label}</label>
+      <label htmlFor={id} className="block text-sm font-medium text-muted-foreground mb-1.5">
+        {copy.label}
+      </label>
       <CustomSelect
         id={id}
         aria-label={copy.label}
@@ -31,13 +37,19 @@ export function ConnectionNetworkField({ value, onChange, disabled }: {
         disabled={disabled}
         onChange={onChange}
         options={[
-          { value: "default", label: copy.default, icon: <Icon name="server" className="size-4 text-muted-foreground" /> },
-          { value: "tailscale", label: copy.tailscale, icon: <Icon name="network" className="size-4 text-muted-foreground" /> },
+          {
+            value: "default",
+            label: copy.default,
+            icon: <Icon name="server" className="size-4 text-muted-foreground" />,
+          },
+          {
+            value: "tailscale",
+            label: copy.tailscale,
+            icon: <Icon name="network" className="size-4 text-muted-foreground" />,
+          },
         ]}
       />
-      {value === "tailscale" && (
-        <p className="mt-2 text-xs text-muted-foreground">{copy.help}</p>
-      )}
+      {value === "tailscale" && <p className="mt-2 text-xs text-muted-foreground">{copy.help}</p>}
     </div>
   );
 }

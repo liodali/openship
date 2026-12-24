@@ -19,28 +19,45 @@ describe("connection network selection", () => {
     expect(normalizeSshConnectionNetwork(null)).toBe("default");
     expect(normalizeSshConnectionNetwork("tailscale")).toBe("tailscale");
   });
-  it.each(["mesh", "tor", {}, 1])("rejects unsupported network %j", value => {
+  it.each(["mesh", "tor", {}, 1])("rejects unsupported network %j", (value) => {
     expect(() => normalizeSshConnectionNetwork(value)).toThrow();
   });
   it("accepts a direct-SSH tailnet combination", () => {
-    expect(() => assertSshSettings({
-      sshHost: "host.tailnet-name.ts.net", sshPort: 22, connectionNetwork: "tailscale",
-    })).not.toThrow();
-    expect(() => assertSshSettings({
-      sshHost: "100.100.1.5", sshPort: 1234, sshTransport: "direct", connectionNetwork: "tailscale",
-    })).not.toThrow();
+    expect(() =>
+      assertSshSettings({
+        sshHost: "host.tailnet-name.ts.net",
+        sshPort: 22,
+        connectionNetwork: "tailscale",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertSshSettings({
+        sshHost: "100.100.1.5",
+        sshPort: 1234,
+        sshTransport: "direct",
+        connectionNetwork: "tailscale",
+      }),
+    ).not.toThrow();
   });
   it("refuses combinations the dial never implements", () => {
     const base = { host: "host.tailnet-name.ts.net", connectionNetwork: "tailscale" };
     // Cloudflare Access is an application-hostname transport; a jump host is a
     // pre-tunnel hop. Neither has tailnet semantics, and silently meaning
     // "direct" would misrepresent the saved connection.
-    expect(() => assertSshDestination({ ...base, sshTransport: "cloudflare" })).toThrow(/direct SSH/);
-    expect(() => assertSshDestination({ ...base, sshJumpHost: "bastion.example.com" })).toThrow(/either/i);
+    expect(() => assertSshDestination({ ...base, sshTransport: "cloudflare" })).toThrow(
+      /direct SSH/,
+    );
+    expect(() => assertSshDestination({ ...base, sshJumpHost: "bastion.example.com" })).toThrow(
+      /either/i,
+    );
     // Default rows keep every existing combination.
-    expect(() => assertSshDestination({
-      host: "ssh.example.com", sshTransport: "cloudflare", connectionNetwork: "default",
-    })).not.toThrow();
+    expect(() =>
+      assertSshDestination({
+        host: "ssh.example.com",
+        sshTransport: "cloudflare",
+        connectionNetwork: "default",
+      }),
+    ).not.toThrow();
   });
 });
 
@@ -70,29 +87,43 @@ describe("tailnet address classifier", () => {
 
 describe("resolveTailnetHost", () => {
   it("pins a tailnet literal", async () => {
-    await expect(resolveTailnetHost("100.64.12.34")).resolves.toEqual({ ip: "100.64.12.34", family: 4 });
+    await expect(resolveTailnetHost("100.64.12.34")).resolves.toEqual({
+      ip: "100.64.12.34",
+      family: 4,
+    });
     expect(dns.lookup).not.toHaveBeenCalled();
   });
   it.each([
     "1.2.3.4", // public — tailscale mode dials tailnet addresses only
-    "127.0.0.1", "::1", "0.0.0.0",
-    "10.1.2.3", "172.16.0.9", "192.168.1.10", // unrelated private hosts
+    "127.0.0.1",
+    "::1",
+    "0.0.0.0",
+    "10.1.2.3",
+    "172.16.0.9",
+    "192.168.1.10", // unrelated private hosts
     "169.254.169.254", // cloud metadata
-    "100.63.1.1", "100.128.1.1", // just outside the CGNAT range
+    "100.63.1.1",
+    "100.128.1.1", // just outside the CGNAT range
     "::ffff:169.254.169.254", // v4-mapped metadata
-  ])("refuses non-tailnet literal %s", async host => {
+  ])("refuses non-tailnet literal %s", async (host) => {
     await expect(resolveTailnetHost(host)).rejects.toBeInstanceOf(SsrfError);
   });
-  it.each(["localhost", "api.internal", "printer.local"])("refuses blocked hostname %s", async host => {
-    await expect(resolveTailnetHost(host)).rejects.toBeInstanceOf(SsrfError);
-  });
+  it.each(["localhost", "api.internal", "printer.local"])(
+    "refuses blocked hostname %s",
+    async (host) => {
+      await expect(resolveTailnetHost(host)).rejects.toBeInstanceOf(SsrfError);
+    },
+  );
   it("resolves a MagicDNS name and returns the pinned dial IP", async () => {
     dns.lookup.mockResolvedValue([
       { address: "100.84.1.2", family: 4 },
       { address: "fd7a:115c:a1e0::1", family: 6 },
     ]);
     // Every answer must be a tailnet peer; the v4 answer is the dial target.
-    await expect(resolveTailnetHost("Host.Tailnet-Name.ts.net")).resolves.toEqual({ ip: "100.84.1.2", family: 4 });
+    await expect(resolveTailnetHost("Host.Tailnet-Name.ts.net")).resolves.toEqual({
+      ip: "100.84.1.2",
+      family: 4,
+    });
     expect(dns.lookup).toHaveBeenCalledWith("host.tailnet-name.ts.net", { all: true });
   });
   it("refuses a hostname whose answers leave the tailnet (rebinding guard)", async () => {
@@ -100,7 +131,9 @@ describe("resolveTailnetHost", () => {
       { address: "100.84.1.2", family: 4 },
       { address: "1.2.3.4", family: 4 },
     ]);
-    await expect(resolveTailnetHost("rebinding.tailnet-name.ts.net")).rejects.toBeInstanceOf(SsrfError);
+    await expect(resolveTailnetHost("rebinding.tailnet-name.ts.net")).rejects.toBeInstanceOf(
+      SsrfError,
+    );
     dns.lookup.mockResolvedValue([{ address: "192.168.0.20", family: 4 }]);
     await expect(resolveTailnetHost("lan.tailnet-name.ts.net")).rejects.toBeInstanceOf(SsrfError);
   });
@@ -108,12 +141,16 @@ describe("resolveTailnetHost", () => {
     dns.lookup.mockRejectedValue(new Error("ENOTFOUND"));
     await expect(resolveTailnetHost("gone.tailnet-name.ts.net")).rejects.toThrow(/Cannot resolve/);
     dns.lookup.mockResolvedValue([]);
-    await expect(resolveTailnetHost("empty.tailnet-name.ts.net")).rejects.toThrow(/does not resolve/i);
+    await expect(resolveTailnetHost("empty.tailnet-name.ts.net")).rejects.toThrow(
+      /does not resolve/i,
+    );
   });
   it("honors an abort signal", async () => {
     dns.lookup.mockImplementation(() => new Promise(() => {}));
     const controller = new AbortController();
     controller.abort();
-    await expect(resolveTailnetHost("slow.tailnet-name.ts.net", controller.signal)).rejects.toThrow();
+    await expect(
+      resolveTailnetHost("slow.tailnet-name.ts.net", controller.signal),
+    ).rejects.toThrow();
   });
 });
