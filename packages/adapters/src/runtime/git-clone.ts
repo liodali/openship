@@ -326,6 +326,8 @@ function scopedTokenInvocation(auth: GitCloneAuth): GitCloneInvocation {
   const pair = identity
     ? { username: identity.username, password: token }
     : gitCredentialPair(url.hostname, token);
+  // Identity comes from the CALLER (execution-target aware) — see GitCloneAuth.buildSsh.
+  const sshCommand = buildSshCommand(auth.buildSsh);
   const base = `https://${url.host}/`;
   const repoUrl = `${base}${url.pathname.replace(/^\/+/, "")}`;
   const namespaceUrl = `${base}${segments.join("/")}/`;

@@ -93,6 +93,7 @@ import {
   isCloudFrontedHost,
 } from "./edge-real-ip";
 import { EDGE_UPSTREAM_DOWN_HANDLER, EDGE_UPSTREAM_DOWN_LOCATION_NAME } from "./edge-upstream-down";
+import { EDGE_UNAVAILABLE_BODY } from "./edge-unavailable";
 import { sq } from "../system/local-shell";
 import { lstatFile } from "../system/file-stat";
 import type { RootChecked } from "../system/privilege";
@@ -185,7 +186,7 @@ const PROXY_HEADERS = `proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $openship_fwd_proto;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $openship_connection;
+        proxy_set_header Connection $connection_upgrade;
         proxy_pass_header X-Accel-Buffering;`;
 
 /**
@@ -221,11 +222,7 @@ const PROXY_HEADERS = `proxy_set_header Host $host;
  * was https) — it can't affect anyone else's traffic, and it could simply have
  * used https to begin with.
  */
-const FORWARD_VARS = `    set $openship_connection close;
-    if ($http_upgrade != "") {
-        set $openship_connection upgrade;
-    }
-    set $openship_fwd_proto $scheme;
+const FORWARD_VARS = `    set $openship_fwd_proto $scheme;
     set $openship_redirect_https 1;
     if ($http_x_forwarded_proto = "https") {
         set $openship_fwd_proto https;

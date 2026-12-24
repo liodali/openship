@@ -358,6 +358,7 @@ export async function createNativePlatform(value: NativePlatformOptions): Promis
     system: Object.freeze(Object.fromEntries([...Object.keys(SystemOperationSchemas), "info"].map(name => [name, (...args: unknown[]) => call(`system.${name}`, ...args)]))) as PlatformSystemOperations,
     apps: Object.freeze(Object.fromEntries(Object.keys({ ...AppCollectionSchemas, ...AppResourceSchemas }).map(name => [name, (...args: unknown[]) => call(`apps.${name}`, ...args)]))) as PlatformAppOperations,
     backupDestinations: Object.freeze(Object.fromEntries(Object.keys({ ...BackupDestinationCollectionSchemas, ...BackupDestinationResourceSchemas }).map(name => [name, (...args: unknown[]) => call(`backupDestinations.${name}`, ...args)]))) as PlatformBackupDestinationOperations,
+    discovery: Object.freeze(discovery),
     start: () => call<void>("start"),
     close(settings: NativeCloseOptions = {}) {
       if (settings.mode !== undefined && settings.mode !== "drain") return Promise.reject(new ValidationError("Native close supports drain mode"));
