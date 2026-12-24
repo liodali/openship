@@ -3506,6 +3506,11 @@ async function deployComposeServicesCore(
         }
         const serviceLogger = createServicePipelineLogger(logger, svc.name, svc.id);
         const routeDomains = toRoutedDomainInputs(proxyRoutes, domainByHostname);
+        // The effective gate for THIS service, resolved once per service loop:
+        // its own `advanced.readiness` when it declares one, else the project's.
+        const readinessGate = resolveReadinessGate(
+          (svc.advanced as ComposeAdvanced | null)?.readiness ?? project.readiness,
+        );
         const deployEnv: DeployEnvironment = {
           onRuntimeReady: (containerId) => {
             containerIdByServiceName.set(svc.name, containerId);
@@ -3579,18 +3584,26 @@ async function deployComposeServicesCore(
           // exposed or not. Unexposed services are probed at their bridge IP
           // (resolveReadinessTarget owns published-vs-bridge addressing), so a
           // backend with no route must still answer before this deploy may be
-          // called ready. No gate ⇒ no probe, exactly as before.
+          // called ready. A STAGED candidate is stricter still (the upstream
+          // v2.1.2 invariant): it must ALWAYS probe and sample candidate
+          // stability before it may replace the incumbent — even with no gate
+          // configured (the probe defaults to a bare TCP accept) and even when
+          // the gate would only warn — and a skipped probe is no verdict, so a
+          // staged plan never publishes on an unknown. The probe is what
+          // catches a running-but-not-listening candidate, which the stability
+          // sample alone cannot see. Non-staged replacements keep the opt-in
+          // gate with warn-on-skip.
           healthCheck: async (containerId) => {
-            const gate = resolveReadinessGate((svc.advanced as ComposeAdvanced | null)?.readiness ?? project.readiness);
-            if (gate.active) {
+            if (plan || readinessGate.active) {
               const verdict = await probeDeployedReadiness({ runtime, containerId,
-                primaryPort: serviceRuntimeConfig.publicPort ?? resolveServicePort(svc, 80), probe: gate.probe,
+                primaryPort: serviceRuntimeConfig.publicPort ?? resolveServicePort(svc, 80) ?? 80, probe: readinessGate.probe,
                 targetExecutor: opts?.executor ?? null,
                 log: (message, level) => logger.log(message, level, { serviceName: svc.name }),
                 subject: `"${svc.name}"`,
               });
               if (verdict.failure) throw new Error(verdict.failure);
               if (verdict.skipped) {
+                if (plan) throw new Error(verdict.skipped);
                 // Couldn't ASK (no probe tool on the target, channel down) — not a
                 // verdict on the workload, so the deploy stays live but the skip
                 // is never silent.

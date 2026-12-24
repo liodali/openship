@@ -24,17 +24,6 @@ export interface CustomerCancellationEmail extends CustomerBillingResource {
   endsAt: string | null;
 }
 
-export interface CustomerCancellationEmail {
-  scope: "hosting" | "management";
-  workspaceId?: string;
-  namespace: string;
-  productName: string;
-  /** Provider cancellation request time; stable across delivery retries and period end. */
-  canceledAt: string;
-  /** A scheduled end, or null when the subscription has already ended. */
-  endsAt: string | null;
-}
-
 /** SaaS transactional mail, separate from configurable infrastructure alerts.
  * Account deletion removes queued personal data. No historical mail is seeded. */
 export const cloudCustomerEmail = pgTable(
