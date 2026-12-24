@@ -1299,6 +1299,14 @@ interface ConfigChange {
   content: string | null;
 }
 
+// Node 22 retains enabled AsyncLocalStorage instances until disable() is called.
+// Providers are short-lived, so one store per provider made every later promise
+// propagate all previous providers' contexts. Share one store, keeping immutable
+// per-call maps so concurrent providers cannot inherit each other's lock/cache.
+// Keys are opaque tokens rather than providers: detached work need not retain
+// the executor, credentials or runtime that a completed transaction belonged to.
+const configTransactions = new AsyncLocalStorage<ReadonlyMap<object, ConfigTransaction>>();
+
 /** Mode of every vhost, route-state sidecar and challenge vhost the edge writes. */
 const ROUTE_FILE_MODE = 0o600;
 
@@ -1343,7 +1351,7 @@ export class NginxProvider implements RoutingProvider, SslProvider {
   private readonly writeAcmeFile: NginxProviderOptions["writeAcmeFile"];
   private readonly challengeDir: string;
   private readonly configLock: ProvisionLock;
-  private readonly configContext = new AsyncLocalStorage<ConfigTransaction>();
+  private readonly configContextKey = {};
   /** The sites directory this provider has already created, if any. */
   private ensuredSitesDir: string | null = null;
   /**
@@ -1402,6 +1410,13 @@ export class NginxProvider implements RoutingProvider, SslProvider {
     if (this.currentConfigTransaction()?.active) return fn();
     return this.configLock.run(async () => {
       const context: ConfigTransaction = { active: true, siteFiles: new Map() };
+      // Copy active ancestors instead of mutating an inherited map: parallel
+      // branches must still acquire their own provider's lock. Drop completed
+      // ancestors that a detached task may have inherited.
+      const contexts = new Map(
+        [...(configTransactions.getStore() ?? [])].filter(([, turn]) => turn.active),
+      );
+      contexts.set(this.configContextKey, context);
       try {
         return await configTransactions.run(contexts, fn);
       } finally {
@@ -1465,14 +1480,14 @@ export class NginxProvider implements RoutingProvider, SslProvider {
 
   /** This turn's cache for `path`, when the path is one {@link ConfigTransaction} covers. */
   private siteFileCache(path: string): Map<string, string | null> | undefined {
-    const turn = this.configContext.getStore();
+    const turn = this.currentConfigTransaction();
     if (!turn?.active || !path.startsWith(`${this.sitesDir}/`)) return undefined;
     return turn.siteFiles;
   }
 
   /** Forget `path` and anything beneath it in this turn's cache. */
   private forgetSiteFile(path: string): void {
-    const turn = this.configContext.getStore();
+    const turn = this.currentConfigTransaction();
     if (!turn?.active) return;
     for (const key of turn.siteFiles.keys()) {
       if (key === path || key.startsWith(`${path}/`)) turn.siteFiles.delete(key);
