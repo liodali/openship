@@ -1,5 +1,6 @@
+import { PLATFORM_LOCAL_PART } from "../mail/mail-domain";
 import { TtlCache } from "../../../state/cache";
-import { CUSTOMER_WEBMAIL_PROJECT_HEADER, MAIL_SERVICE_HEADER, MAIL_TENANT_TOKEN_PREFIX } from "@repo/contracts/managed-mail";
+import { CUSTOMER_WEBMAIL_PROJECT_HEADER, MAIL_DEDICATED_VM_HEADER, MAIL_SERVICE_HEADER, MAIL_TENANT_TOKEN_PREFIX } from "@repo/contracts/managed-mail";
 import { createHash } from "node:crypto";
 import { diagnostics } from "@repo/core/diagnostics";
 import { AppError } from "@repo/core";
@@ -10,6 +11,13 @@ import type { MailEngine } from "./service";
 export type MailTarget = MailEngine &
   ({ tenant?: undefined; serviceId?: undefined } | { tenant: string; serviceId: string; createVerifiedDomain(input: object): Promise<object> });
 const credentials = new TtlCache<string>();
+
+export function hostedMailboxScope(engine: MailTarget) {
+  const primary = engine.hostname.toLowerCase().replace(/^mail\./, "");
+  const ownsPrimary = !engine.tenant && engine.customerDomain === primary;
+  const reservedAddresses = [`postmaster@${primary}`, `${PLATFORM_LOCAL_PART}@${primary}`];
+  return { primary, ownsPrimary, reservedAddresses };
+}
 
 export async function sharedMailTarget(
   engine: MailEngine,
@@ -47,6 +55,7 @@ export async function engineResponse(
   body?: unknown,
   timeout = 45_000,
 ) {
+  await engine.ensureInstallerAccess?.();
   const prefix = engine.tenant
     ? "/api/mail/tenants/" + encodeURIComponent(engine.tenant)
     : "/api/mail";
@@ -59,6 +68,10 @@ export async function engineResponse(
       "content-type": "application/json",
       ...(engine.customerProjectId && engine.placement === "dedicated" && !engine.tenant && path.includes("/webmail/") && { [CUSTOMER_WEBMAIL_PROJECT_HEADER]: engine.customerProjectId }),
       ...(engine.serviceId && { [MAIL_SERVICE_HEADER]: engine.serviceId }),
+      ...(!engine.tenant && engine.placement === "dedicated" && engine.dedicatedServiceId && engine.providerVmId && {
+        [MAIL_SERVICE_HEADER]: engine.dedicatedServiceId,
+        [MAIL_DEDICATED_VM_HEADER]: engine.providerVmId,
+      }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   }).catch(() => {
@@ -67,6 +80,8 @@ export async function engineResponse(
   if (!result.ok) {
     if (result.status === 404)
       throw new AppError("Mail resource not found.", 404, "MAIL_NOT_FOUND");
+    if (result.status === 409 && path.includes("/webmail/sending/"))
+      throw new AppError("The mail server could not confirm the Webmail sending configuration. Check the linked Webmail app and retry.", 409);
     if (result.status === 409)
       throw new AppError("The mail resource conflicts with an existing account or alias.", 409);
     if (result.status === 400)
@@ -95,6 +110,7 @@ export function workerStatus(engine: MailEngine) {
 export async function bindReadyMailEngine(engine: MailEngine, namespace: string, options?: {
   observed?: Awaited<ReturnType<typeof workerStatus>>;
   requireCustomerApp?: boolean;
+  dedicatedMailAlreadyAssigned?: boolean;
   prepareCustomerApp?: () => Promise<string | null>;
 }) {
   const slot = engine.hostname;
@@ -128,7 +144,9 @@ export async function bindReadyMailEngine(engine: MailEngine, namespace: string,
       engine,
       path + "/domains",
     );
-    if (domains.length !== 1 || "mail." + domains[0].domain !== engine.hostname) {
+    // Once assigned, the owner can add more domains before installing Webmail.
+    const hasInstallDomain = domains.some(({ domain }) => "mail." + domain === engine.hostname);
+    if (!hasInstallDomain || (!options?.dedicatedMailAlreadyAssigned && domains.length !== 1)) {
       diagnostics.warn("managed-mail", "Skipping an occupied mail installation.", { slot });
       return false;
     }

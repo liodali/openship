@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isRetryableRemoteConnectionError } from "@repo/adapters";
 import {
   AppError,
+  ACTIONS_WORKER_READY_TIMEOUT_MS,
   ACTIONS_MAX_JOB_SECONDS,
   actionRunnerMismatch,
   actionContainerPlatform,
@@ -18,16 +19,15 @@ import { authorizeActionWorkflow } from "./access";
 import { GitHubActionsApi } from "./github-api";
 import { openActionWorker, removeActionWorker } from "./worker-execution";
 import { refreshActionRunAdmission } from "./run-access";
+import { requestsOpenshipRunner } from "./github-runner-labels";
 import { synchronizeGitHubRun } from "./github-sync";
 
-const owner = `github-runners-${randomUUID()}`;
-const idleMs = 10 * 60_000;
+export { requestsOpenshipRunner } from "./github-runner-labels";
 
-/** Last dispatcher skip reason per job. The sweep ticks every few seconds, so a
- * persistent condition is named once per CHANGE, not once per tick — these are
- * rare, and `diagnostics.warn` prints unconditionally (console even when the
- * remote reporter is off), which is exactly the visibility the incident lacked:
- * jobs sat undispatched for hours because every skip was a silent `continue`. */
+/* Why a queued job did not dispatch on the last reconciliation pass. Rare, and
+ * `diagnostics.warn` prints unconditionally (console even when the remote
+ * reporter is off), which is exactly the visibility the incident lacked: jobs
+ * sat undispatched for hours because every skip was a silent `continue`. */
 const dispatchSkips = new Map<string, string>();
 
 function noteDispatchSkip(jobId: string, workflowId: string, reason: string) {
@@ -44,12 +44,8 @@ function clearDispatchSkip(jobId: string) {
   dispatchSkips.delete(jobId);
 }
 
-export function requestsOpenshipRunner(labels: string[]) {
-  const normalized = labels.map((label) => label.toLowerCase());
-  // Plain ubuntu-latest/macOS labels belong to GitHub-hosted runners. Only an
-  // explicit routing choice may allocate customer infrastructure or spend funds.
-  return normalized.includes("self-hosted") && normalized.includes("openship");
-}
+const owner = `github-runners-${randomUUID()}`;
+const idleMs = 10 * 60_000;
 
 async function reserveDemand(signal?: AbortSignal) {
   const considered = new Set<string>();
@@ -458,9 +454,15 @@ async function reconcileSession(
     }
     // Ephemeral registrations disappear before Runner.Listener finishes its
     // shutdown. The supervisor journal, not registry disappearance, owns exit.
+    // A Cloud reservation can precede provisioning. The assignment window only
+    // starts with the worker, independently of the readiness timeout.
+    const now = Date.now();
+    const readinessStartedAt =
+      session.providerRequestedAt ?? (runner.cloudPoolId ? null : session.createdAt);
     if (
+      session.workerStartedAt &&
       ["preparing", "listening"].includes(session.state) &&
-      Date.now() - session.createdAt.getTime() > idleMs
+      now - session.workerStartedAt.getTime() > idleMs
     )
       await update({
         state: "stopping",
@@ -468,7 +470,19 @@ async function reconcileSession(
           session.error ??
           "GitHub did not assign a job within 10 minutes. Check its runs-on labels and rerun the job.",
       });
-    if (Date.now() - session.createdAt.getTime() > (ACTIONS_MAX_JOB_SECONDS + 900) * 1000)
+    else if (
+      session.state === "preparing" &&
+      !session.workerStartedAt &&
+      readinessStartedAt &&
+      now - readinessStartedAt.getTime() > ACTIONS_WORKER_READY_TIMEOUT_MS
+    )
+      await update({
+        state: "stopping",
+        error:
+          session.error ??
+          "The GitHub runner did not become ready within 15 minutes. Temporary resources are being removed.",
+      });
+    if (now - session.createdAt.getTime() > (ACTIONS_MAX_JOB_SECONDS + 900) * 1000)
       await update({
         state: "stopping",
         error: session.error ?? "GitHub runner exceeded its maximum lifetime.",

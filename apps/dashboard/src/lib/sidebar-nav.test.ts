@@ -66,20 +66,15 @@ describe("getNavSections (the platform rail)", () => {
       "issues",
       "assistant",
     ]);
-    expect(keysOf(find(s, "infrastructure"))).toEqual(["servers", "emails", "jobs", "actions", "backups", "discovery"]);
-    expect(keysOf(find(s, "settings"))).toEqual(["settings", "audit"]);
+    expect(keysOf(find(s, "infrastructure"))).toEqual(["providers", "servers", "emails", "jobs", "actions", "backups"]);
+    expect(keysOf(find(s, "settings"))).toEqual(["settings", "billing", "audit"]);
+    expect(find(s, "settings")?.items.find(item => item.key === "billing")?.href).toBe("/billing/providers");
   });
 
-  it("links Discovery at the dedicated page, self-hosted only", () => {
-    const hosted = find(getNavSections(false, true), "infrastructure")?.items.find((i) => i.key === "discovery");
-    expect(hosted).toMatchObject({ href: "/discovery", icon: "scan" });
-    // Cloud-only workspaces have no operator-owned server to discover on.
-    expect(keysOf(find(getNavSections(true, false), "infrastructure"))).not.toContain("discovery");
-  });
-
-  it("includes Billing before Cloud infrastructure and links the generic email client", () => {
+  it("links Emails once directly below Apps in Cloud and includes Billing before infrastructure", () => {
     const s = getNavSections(true, false);
-    expect(keysOf(find(s, "main"))).toContain("assistant");
+    expect(keysOf(find(s, "main"))).toEqual(["home", "projects", "apps", "emails", "issues", "assistant"]);
+    expect(s.flatMap(section => section.items).filter(item => item.href === "/emails")).toHaveLength(1);
     expect(sectionsOf(s)).toEqual(["main", "settings", "infrastructure", "help"]);
     expect(find(s, "infrastructure")?.items.find((item) => item.key === "actions")).toMatchObject({
       href: "/actions",
@@ -87,8 +82,7 @@ describe("getNavSections (the platform rail)", () => {
     expect(s.at(-1)?.items.at(-1)).toMatchObject({ key: "support", href: "/support" });
     expect(keysOf(find(s, "settings"))).toEqual(["settings", "billing", "referrals", "audit"]);
     expect(find(s, "settings")?.items.find((item) => item.key === "referrals")).toMatchObject({ href: "/referrals" });
-    // SaaS-only infrastructure: no Discovery row on a cloud workspace.
-    expect(keysOf(find(s, "infrastructure"))).toEqual(["servers", "emails", "jobs", "actions", "backups"]);
+    expect(keysOf(find(s, "infrastructure"))).toEqual(["providers", "servers", "jobs", "actions", "backups"]);
     expect(find(s, "settings")?.items.find(item => item.key === "billing")).toMatchObject({ href: "/billing", alsoAt: ["/resources"] });
   });
 

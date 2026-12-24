@@ -45,6 +45,8 @@
     "updateAvailable": "Güncelle"
   },
   "hosting": {
+    "aws": "AWS yönetiminde",
+    "cluster": "Sunucu kümesi",
     "cloud": "Bulut",
     "server": "Sunucu",
     "local": "Yerel"
@@ -234,19 +236,22 @@
   },
   "stats": {
     "serverRequests": "Sunucu İstekleri",
-    "uniqueIPs": "Benzersiz IP adresleri",
+    "providerRequests": "{provider} istekleri",
+    "pageRequests": "Sayfa istekleri",
     "avgResponse": "Ort. Yanıt Süresi",
     "bandwidthOut": "Giden Bant Genişliği",
     "bandwidth": "Bant Genişliği",
     "requestsSubtext": "Toplam {total}, ort. {avg}/saat",
-    "uniqueIPsSubtext": "Toplamın %{pct}'si",
+    "pageRequestsSubtext": "Toplamın %{pct}'si",
     "responseTime": "Yanıt süresi",
     "bandwidthInSubtext": "Gelen: {value}",
     "loading": "Yükleniyor...",
     "noTraffic": "Henüz trafik kaydedilmedi",
     "noVisitors": "Henüz ziyaretçi yok",
     "waitingRequests": "İstekler bekleniyor",
-    "noTransfer": "Henüz veri transferi yok"
+    "noTransfer": "Henüz veri transferi yok",
+    "uniqueIPs": "Benzersiz IP adresleri",
+    "uniqueIPsSubtext": "Toplamın %{pct}'si"
   },
   "analytics": {
     "loadFailed": "Trafik analitiği yüklenemedi",
@@ -256,6 +261,7 @@
   },
   "monitoring": {
     "noDataTitle": "Henüz izleme verisi yok",
+    "trafficUnsupported": "Bu dağıtım için trafik ölçümleri kullanılamıyor.",
     "noDataDescription": "Analiz verileri, dağıtılan uygulama trafik almaya başladıktan sonra burada görünecektir.",
     "resourcesTitle": "Kaynak kullanımı",
     "resourcesSubtitle": "Canlı, birkaç saniyede bir yenilenir",
@@ -272,6 +278,7 @@
     "reconnect": "Yeniden bağlan",
     "live": "Canlı",
     "offline": "Bağlantı kesildi",
+    "visits": "Ziyaretler",
     "visitorsTitle": "Ülkeye göre ziyaretçiler",
     "visitorsSubtitle": "{countries} ülkeden {total} istek",
     "visitors": "Ziyaretçiler",

@@ -45,6 +45,8 @@
     "updateAvailable": "Обновить"
   },
   "hosting": {
+    "aws": "Под управлением AWS",
+    "cluster": "Кластер серверов",
     "cloud": "Облако",
     "server": "Сервер",
     "local": "Локально"
@@ -293,19 +295,22 @@
   },
   "stats": {
     "serverRequests": "Запросы к серверу",
-    "uniqueIPs": "Уникальные IP",
+    "providerRequests": "Запросы к {provider}",
+    "pageRequests": "Запросы страниц",
     "avgResponse": "Средний ответ",
     "bandwidthOut": "Исходящий трафик",
     "bandwidth": "Трафик",
     "requestsSubtext": "всего {total}, в ср. {avg}/ч",
-    "uniqueIPsSubtext": "{pct}% от общего числа",
+    "pageRequestsSubtext": "{pct}% от общего числа",
     "responseTime": "Время ответа",
     "bandwidthInSubtext": "входящий {value}",
     "loading": "Загрузка...",
     "noTraffic": "Трафик еще не зафиксирован",
     "noVisitors": "Посетителей пока нет",
     "waitingRequests": "Ожидание запросов",
-    "noTransfer": "Передачи данных еще не было"
+    "noTransfer": "Передачи данных еще не было",
+    "uniqueIPs": "Уникальные IP",
+    "uniqueIPsSubtext": "{pct}% от общего числа"
   },
   "analytics": {
     "loadFailed": "Не удалось загрузить аналитику трафика",
@@ -315,6 +320,7 @@
   },
   "monitoring": {
     "noDataTitle": "Данных мониторинга пока нет",
+    "trafficUnsupported": "Для этого развёртывания метрики трафика недоступны.",
     "noDataDescription": "Аналитика появится здесь после того, как приложение начнет принимать трафик.",
     "resourcesTitle": "Использование ресурсов",
     "resourcesSubtitle": "В реальном времени, обновление каждые несколько секунд",
@@ -331,6 +337,7 @@
     "reconnect": "Переподключиться",
     "live": "В реальном времени",
     "offline": "Отключено",
+    "visits": "Посещения",
     "visitorsTitle": "Посетители по странам",
     "visitorsSubtitle": "{total} запросов из {countries} стран",
     "visitors": "Посетители",

@@ -72,6 +72,8 @@ describe("owned native platform on Node", () => {
       identity = { user: mapped.user, sessionId: "storage" };
       await ship.start();
       const scope = await ship.scope({ identity: "verified", organizationId: mapped.personalOrganizationId });
+      expect(await scope.providers.listProviderAttachments()).toEqual([]);
+      expect(await scope.providers.listComputeDestinations()).toEqual([]);
       const project = await scope.projects.create({ name: "Files", slug: "files", gitProvider: "upload" });
       expect(await scope.projects.listClusterVolumes(project.id)).toEqual([]);
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -787,6 +789,29 @@ describe("owned native platform on Node", () => {
       await expect(tokenScope.deployments.prepare({ source: "local", path: source, includeEnv: true })).rejects.toMatchObject({ code: "NOT_FOUND" });
       identity = ownerIdentity;
 
+      // Exercise the packaged parser, including its internal JSONC dependencies.
+      const worker = join(source, "worker");
+      await mkdir(worker);
+      await writeFile(
+        join(worker, "index.js"),
+        "export default { fetch() { return new Response('ok') } }",
+      );
+      await writeFile(
+        join(worker, "wrangler.jsonc"),
+        `{
+        // This is a Worker, not a Node HTTP process.
+        "main": "index.js", "compatibility_date": "2026-07-01",
+        "kv_namespaces": [{ "binding": "CACHE" }],
+      }`,
+      );
+      await expect(deployments.prepare({ source: "local", path: worker })).resolves.toMatchObject({
+        stack: "cloudflare-worker",
+        workerPlan: {
+          file: "wrangler.jsonc",
+          environments: [{ resources: [{ kind: "KV", binding: "CACHE", action: "create" }] }],
+        },
+      });
+
       // First Compose import: no Compose service row or upload session exists.
       // Exercise the real parser, native worker and editable scan together.
       await mkdir(join(source, "deploy"));
@@ -885,9 +910,17 @@ describe("owned native platform on Node", () => {
     });
     let cleanup: (() => Promise<void>) | undefined;
     try {
-      const mapped = await ship.operator!.ensureIdentity({ issuer: "host", subject: "http-owner", email: "http@example.test" });
-      identity = { user: mapped.user, sessionId: "http-session" };
+      const mapped = await ship.operator!.ensureIdentity({ issuer: "host", subject: "http-owner", email: "http@example.test", instanceAdmin: true });
+      const member = await ship.operator!.ensureIdentity({ issuer: "host", subject: "member", email: "member@example.test" });
       await ship.start();
+      identity = { user: member.user, sessionId: "member-session" };
+      const memberScope = await ship.scope({ identity: "verified", organizationId: member.personalOrganizationId });
+      await expect(memberScope.deploy({
+        name: "unprivileged-app",
+        source: { type: "files", files: { "index.html": "<h1>Hello</h1>" } },
+      })).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+      identity = { user: mapped.user, sessionId: "http-session" };
       const scope = await ship.scope({ identity: "verified", organizationId: mapped.personalOrganizationId });
       const files = (version: number) => ({
         "package.json": JSON.stringify({ name: "native-http-app", private: true, type: "module", scripts: { start: "node server.mjs" } }),
@@ -940,7 +973,7 @@ describe("owned native platform on Node", () => {
       identity: { resolve: async () => identity },
     });
     try {
-      const mapped = await ship.operator!.ensureIdentity({ issuer: "host", subject: "app", email: "app@example.test" });
+      const mapped = await ship.operator!.ensureIdentity({ issuer: "host", subject: "app", email: "app@example.test", instanceAdmin: true });
       identity = { user: mapped.user, sessionId: "host-session" };
       await ship.start();
       const scope = await ship.scope({ identity: "verified", organizationId: mapped.personalOrganizationId });

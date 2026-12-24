@@ -6,7 +6,8 @@ import { AppError, isValidCustomHostname, mailMonthlyCents, PRICING } from "@rep
 import { CLOUD_DOCKER_IMAGE, cloudWorkspaceCreationFailure, OblienError } from "@repo/adapters";
 import { dedicatedMailMonthlyCents, dedicatedVmNamespace, type PaidMailPlan, type WebmailAddress } from "@repo/core/managed-mail";
 import { repos, type DedicatedMailOrder } from "@repo/db";
-import { env, runtimeTarget } from "../../config/env";
+import { mailReturnUrl, subscriptionReturnUrls } from "../billing/billing-return-url";
+import { env } from "../../config/env";
 import { getOblienBillingApi, getOblienClient } from "../../lib/oblien-client";
 import { assertOblienEntitlementMatchesSubscription } from "../../lib/oblien-billing-api";
 import { ensureCloudNamespace } from "../../lib/oblien-namespace";
@@ -15,12 +16,7 @@ import { createProvisionLock } from "../../lib/provision-lock";
 import { isExpiredCheckout } from "../billing/workspace-checkout";
 
 function returnUrl(row: Order) {
-  const url = new URL("/emails", runtimeTarget.dashboard);
-  url.search = new URLSearchParams({
-    organizationId: row.organizationId,
-    serviceId: row.id,
-  }).toString();
-  return url.href;
+  return mailReturnUrl(row.organizationId, row.id);
 }
 
 async function session(row: Order) {
@@ -44,8 +40,7 @@ async function session(row: Order) {
       openship_namespace: row.billingNamespace,
       openship_mail_service: row.id,
     },
-    successUrl: returnUrl(row),
-    cancelUrl: returnUrl(row),
+    ...subscriptionReturnUrls(row.organizationId, { service: "dedicated", serviceId: row.id }),
   });
   if (row.checkoutId && row.checkoutId !== result.checkoutId)
     throw new AppError("The dedicated checkout identity changed.", 502);
@@ -223,6 +218,25 @@ export async function requireDedicatedSetupPlan(row: Order) {
     throw new AppError("An active dedicated mail plan is required.", 409);
 }
 
+export function reservedMailIdentity(org: string) {
+  return orderIdentity(org, "reserved-mail");
+}
+
+/** The caller holds orderLock(org). Domain-first and address-first setup use the same reservation. */
+export async function ensureReservedMailOrder(org: string) {
+  const identity = reservedMailIdentity(org);
+  const grant = reservedMailGrant(org);
+  if (!grant || await repos.managedMail.forOrganization(org, "dedicated"))
+    throw new AppError("This reservation is no longer available for setup.", 409);
+  const row = await repos.managedMail.service(org, identity.id);
+  if (row) return row;
+  const storage = grant.fundedVm?.storageGB ?? PRICING.mail.dedicated.storage[0]!.storageGB;
+  return repos.managedMail.createOrder({
+    ...identity, organizationId: org, placement: "dedicated", provisioning: true, orderState: "funded",
+    order: { ...dedicatedOrderTerms(grant.plan, storage), reservedGrant: true, webmailOwner: "customer" },
+  });
+}
+
 /** Save setup independently of VM enrollment. A grant has one stable service per organization. */
 export async function saveWebmailAddress(org: string, serviceId: string | null, address: WebmailAddress) {
   if (address.mode === "custom") {
@@ -231,25 +245,15 @@ export async function saveWebmailAddress(org: string, serviceId: string | null, 
     address = { mode: "custom", customDomain: host };
   }
   return orderLock(org).run(async () => {
-    const identity = serviceId === null ? orderIdentity(org, "reserved-mail") : { id: serviceId, billingNamespace: null };
-    const row = await repos.managedMail.service(org, identity.id);
-    if (serviceId === null) {
-      const grant = reservedMailGrant(org);
-      if (!grant || await repos.managedMail.forOrganization(org, "dedicated"))
-        throw new AppError("This reservation is no longer available for setup.", 409);
-      if (!row) {
-        const storage = grant.fundedVm?.storageGB ?? PRICING.mail.dedicated.storage[0]!.storageGB;
-        await repos.managedMail.createOrder({
-          ...identity, organizationId: org, placement: "dedicated", provisioning: true, orderState: "funded",
-          order: { ...dedicatedOrderTerms(grant.plan, storage), reservedGrant: true, webmailOwner: "customer", webmailAddress: address },
-        });
-        return { serviceId: identity.id, address };
-      }
-    }
+    const row = serviceId === null ? await ensureReservedMailOrder(org) : await repos.managedMail.service(org, serviceId);
     dedicated(row);
     await requireDedicatedSetupPlan(row);
-    if (row.order.webmailProjectId || row.engine)
+    if (row.engine && !(row.order.worker?.technicalDomain && row.order.webmailDraft))
       throw new AppError("Setup has advanced. Refresh to manage the Webmail App address.", 409);
+    if (row.order.webmailProjectId) {
+      const { configureDraftWebmailRoute } = await import("./customer-webmail");
+      await configureDraftWebmailRoute(row, address);
+    }
     await repos.managedMail.updateOrder(org, row.id, { order: { ...row.order, webmailAddress: address } });
     return { serviceId: row.id, address };
   });

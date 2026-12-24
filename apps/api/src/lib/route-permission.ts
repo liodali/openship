@@ -285,6 +285,8 @@ export interface PermissionSpec {
   /** Explicit target for operations such as a domain preview on a server.
    * Defaults to the tag's root; never inferred from unrelated request fields. */
   cloudResource?: CloudResourceType;
+  /** Require a local organization admin when forwarding as the linked Cloud owner. */
+  cloudProxyRequiresOrganizationAdmin?: true;
   /**
    * Source-access tier for a GitHub route that touches repository CONTENT.
    *
@@ -354,6 +356,8 @@ export interface PermissionSpec {
    *  scope allow creation here without allowing other collection-write project
    *  routes (ensure/scan/import) that can reference existing projects. */
   projectCreate?: boolean;
+  /** This project list filters each row by project read permission before it returns rows or counts. */
+  filteredProjectList?: true;
   /**
    * The route's BODY names the project it acts on (a required `projectId`), and
    * its handler already asserts `{project, body.projectId, <action>}` itself.
@@ -655,7 +659,7 @@ export function requirePermission(spec: PermissionSpec): MiddlewareHandler {
           resourceType: parsed.leaf,
           resourceId: "*",
           action: "read",
-          scope: "list",
+          scope: spec.filteredProjectList ? "filtered-project-list" : "list",
         });
       }
     } else if (ORG_SINGLETON_RESOURCES.has(parsed.leaf as string)) {

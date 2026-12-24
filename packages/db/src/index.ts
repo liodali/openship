@@ -156,6 +156,7 @@ export {
   type NewDnsCredential,
   type Credential,
   type NewCredential,
+  type ComputeDestination,
   type MailInboundRule,
   type NewMailInboundRule,
   type MailInboundScope,
