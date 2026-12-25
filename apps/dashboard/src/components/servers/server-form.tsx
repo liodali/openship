@@ -6,14 +6,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getApiErrorMessage, systemApi } from "@/lib/api";
 import { getActiveOrganizationId, getApiRequestScopeVersion } from "@/lib/api/client";
 import type { ServerInfo, SshProbeInput } from "@/lib/api/system";
-import type { SshConnectionNetwork } from "@repo/core";
+import { connectionChoiceFor, sshSettingsForChoice, type SshConnectionChoice } from "@repo/core";
 import { useToast } from "@/context/ToastContext";
 import { useI18n } from "@/components/i18n-provider";
 import { usePlatform } from "@/context/PlatformContext";
 import { useManagementPlanPrompt } from "@/components/billing/useManagementPlanPrompt";
 import { useResourceScope } from "@/hooks/use-scoped-resource";
 import { SshTransportField } from "./ssh-transport-field";
-import { ConnectionNetworkField } from "./connection-network-field";
+import { TailscaleDevicePicker } from "./TailscaleDevicePicker";
 import { Input, inputVariants } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { dockerMigrationApi } from "@/lib/api/server-migration";
@@ -112,8 +112,15 @@ function ConnectedServerForm({
 
   const [serverName, setServerName] = useState(server?.name ?? defaults?.name ?? "");
   const [sshHost, setSshHost] = useState(server?.sshHost ?? defaults?.sshHost ?? "");
-  const [sshTransport, setSshTransport] = useState<"direct" | "cloudflare">(server?.sshTransport ?? "direct");
-  const [connectionNetwork, setConnectionNetwork] = useState<SshConnectionNetwork>(server?.connectionNetwork ?? "default");
+  // One choice for the whole connection. The transport + network pair the API
+  // stores is derived from it (see sshSettingsForChoice), so the two can never
+  // disagree — and a row saved before the network field existed reads as plain SSH.
+  const [connectionChoice, setConnectionChoice] = useState<SshConnectionChoice>(() =>
+    connectionChoiceFor({ sshTransport: server?.sshTransport, connectionNetwork: server?.connectionNetwork }));
+  const { sshTransport, connectionNetwork } = sshSettingsForChoice(connectionChoice);
+  // While the Tailscale account form inside the picker is submitting, the server
+  // form must not save or test underneath it.
+  const [accountBusy, setAccountBusy] = useState(false);
   const [sshPort, setSshPort] = useState(String(server?.sshPort ?? 22));
   const [sshUser, setSshUser] = useState(server?.sshUser ?? defaults?.sshUser ?? (defaults ? "" : "root"));
   const [sshAuthMethod, setSshAuthMethod] = useState<"password" | "key" | "agent">(
@@ -261,7 +268,7 @@ function ConnectedServerForm({
         sshUser: trimmedUser,
         sshAuthMethod,
         sshTransport,
-        connectionNetwork: sshTransport === "direct" ? connectionNetwork : "default",
+        connectionNetwork,
         sshJumpHost: trimmedJumpHost || null,
         sshArgs: trimmedExtraArgs || null,
       };
@@ -340,7 +347,7 @@ function ConnectedServerForm({
         sshUser: sshUser.trim() || "root",
         sshAuthMethod,
         sshTransport,
-        connectionNetwork: sshTransport === "direct" ? connectionNetwork : "default",
+        connectionNetwork,
       };
       if (sshAuthMethod === "password" && sshPassword) {
         payload.sshPassword = sshPassword;
@@ -388,12 +395,13 @@ function ConnectedServerForm({
       : t.servers.form.saveAndContinue;
 
   const missingAddress = !sshHost.trim() || (!!defaults && !sshUser.trim());
+  const actionsBlocked = missingAddress || accountBusy;
   const actions = (
     <>
       <button
         type="button"
         onClick={handleTestConnection}
-        disabled={testing || saving || missingAddress}
+        disabled={testing || saving || actionsBlocked}
         className={`w-full inline-flex items-center justify-center gap-2 px-4 border border-border/50 text-foreground text-sm font-medium rounded-xl hover:bg-muted/60 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
           isModal ? "py-2.5 bg-card" : "py-3 bg-muted/30"
         }`}
@@ -413,7 +421,7 @@ function ConnectedServerForm({
       <button
         type="button"
         onClick={handleSave}
-        disabled={saving || missingAddress}
+        disabled={saving || actionsBlocked}
         className={`w-full inline-flex items-center justify-center gap-2 px-4 bg-primary text-primary-foreground text-sm font-medium rounded-xl hover:bg-primary/90 transition-all hover:shadow-lg hover:shadow-primary/25 disabled:opacity-50 disabled:cursor-not-allowed ${
           isModal ? "py-2.5" : "py-3"
         }`}
@@ -483,20 +491,24 @@ function ConnectedServerForm({
           </p>
         </div>
 
-        {!restrictedConnection && <SshTransportField value={sshTransport} disabled={saving || testing} onChange={(value) => {
-          setSshTransport(value);
+        {!restrictedConnection && <SshTransportField value={connectionChoice} disabled={saving || testing || accountBusy} onChange={(value) => {
+          setConnectionChoice(value);
           if (value === "cloudflare") setJumpHost("");
-          // A tailnet preference has no meaning under Cloudflare Access — clear
-          // it so the save can't pair transports the API refuses.
-          if (value !== "direct") setConnectionNetwork("default");
           setTestResult(null);
         }} />}
 
-        {!restrictedConnection && sshTransport === "direct" && (
-          <ConnectionNetworkField value={connectionNetwork} disabled={saving || testing} onChange={(value) => {
-            setConnectionNetwork(value);
-            setTestResult(null);
-          }} />
+        {/* Tailscale: pick a machine from the connected tailnet. The address it
+            hands over still goes through the same connection test as a typed one. */}
+        {!restrictedConnection && connectionChoice === "tailscale" && (
+          <TailscaleDevicePicker
+            host={sshHost}
+            disabled={saving || testing}
+            onBusyChange={setAccountBusy}
+            onChange={(value) => {
+              setSshHost(value);
+              setTestResult(null);
+            }}
+          />
         )}
 
         <div className={`grid grid-cols-1 gap-3 ${sshTransport === "direct" ? "sm:grid-cols-[1fr_120px]" : ""}`}>
@@ -508,7 +520,7 @@ function ConnectedServerForm({
               onChange={(e) => setSshHost(e.target.value)}
               placeholder={sshTransport === "cloudflare"
                 ? "ssh.example.com"
-                : sshTransport === "direct" && connectionNetwork === "tailscale"
+                : connectionChoice === "tailscale"
                   ? "100.100.x.x or host.tailnet.ts.net"
                   : "123.45.67.89"}
               spellCheck={false}

@@ -21,6 +21,30 @@ export function normalizeSshConnectionNetwork(value: unknown): SshConnectionNetw
   throw new Error("Unsupported connection network. Choose default or Tailscale.");
 }
 
+/**
+ * The three connections the server form offers. A presentation choice, not a
+ * wire field: Tailscale is direct SSH over the tailnet, so one choice maps to a
+ * (transport, network) pair. Both directions live here so a form, an editor and
+ * a list row cannot disagree about what a saved server means.
+ */
+export type SshConnectionChoice = "ssh" | "tailscale" | "cloudflare";
+
+export function sshSettingsForChoice(choice: SshConnectionChoice): {
+  sshTransport: SshTransport;
+  connectionNetwork: SshConnectionNetwork;
+} {
+  if (choice === "cloudflare") return { sshTransport: "cloudflare", connectionNetwork: "default" };
+  return { sshTransport: "direct", connectionNetwork: choice === "tailscale" ? "tailscale" : "default" };
+}
+
+export function connectionChoiceFor(settings: {
+  sshTransport?: string | null;
+  connectionNetwork?: string | null;
+}): SshConnectionChoice {
+  if (normalizeSshTransport(settings.sshTransport) === "cloudflare") return "cloudflare";
+  return normalizeSshConnectionNetwork(settings.connectionNetwork) === "tailscale" ? "tailscale" : "ssh";
+}
+
 export function cloudflareSshUrl(host: string): string {
   // Cloudflare Access needs a public application hostname, not a URL, an IP,
   // or OpenSSH substitutions. The same validation protects both ssh clients.

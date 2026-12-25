@@ -1246,13 +1246,28 @@
     "direct": "SSH مباشر",
     "hostname": "اسم مضيف Access",
     "help": "استخدم اسم مضيف Cloudflare Access وبيانات SSH لخادمك. أكمل تسجيل الدخول إلى Cloudflare على الجهاز الذي يشغّل OpenShip. يتضمن تطبيق Windows العميل المطلوب؛ وتحتاج التثبيتات الأخرى إلى cloudflared.",
-    "openAccess": "فتح Cloudflare Access"
-  },
-  "connectionNetwork": {
-    "label": "الشبكة",
-    "default": "شبكة مباشرة",
+    "openAccess": "فتح Cloudflare Access",
     "tailscale": "Tailscale",
-    "help": "الوصول إلى الخادم عبر Tailscale: أدخل عنوان tailnet الخاص به (100.64.0.0/10 أو اسم MagicDNS) مع بيانات اعتماد SSH العادية. يجب أن يكون مضيف وحدة التحكم منضمًا إلى tailnet. لا يُستخدم SSH الأصلي لـ Tailscale على المنفذ 22."
+    "tailscaleHelp": "الوصول إلى الخادم عبر Tailscale: أدخل عنوان tailnet الخاص به (100.64.0.0/10 أو اسم MagicDNS) مع بيانات اعتماد SSH العادية. يجب أن يكون مضيف وحدة التحكم منضمًا إلى tailnet. لا يُستخدم SSH الأصلي لـ Tailscale على المنفذ 22."
+  },
+  "tailscale": {
+    "machine": "الجهاز",
+    "manual": "أدخل العنوان يدويًا",
+    "online": "متصل",
+    "offline": "غير متصل",
+    "registered": "متصل بالفعل",
+    "registeredNote": "هذا الجهاز متصل بالفعل كخادم. إضافته مرة أخرى تنشئ سجل خادم ثانيًا.",
+    "offlineNote": "هذا الجهاز غير متصل. تأكد من تشغيل Tailscale عليه قبل اختبار الاتصال.",
+    "blocksIncomingNote": "يعيق هذا الجهاز اتصالات Tailscale الواردة. اسمح بها أولًا من إعدادات Tailscale الخاصة به.",
+    "sshEnabledNote": "Tailscale SSH مفعّل على هذا الجهاز ويستجيب على المنفذ 22. استخدم منفذ خادم SSH العادي الخاص به، وإلا سيفشل اختبار الاتصال.",
+    "connectTitle": "اربط حسابك في Tailscale",
+    "connectBody": "اختر جهازًا من tailnet بدلًا من كتابة عنوانه. يكتفي Openship بسرد الأجهزة ولا يغيّر tailnet أبدًا.",
+    "connectAction": "ربط حساب Tailscale",
+    "noPermission": "اطلب من مسؤول المؤسسة ربط حساب Tailscale، أو أدخل عنوان tailnet أعلاه.",
+    "orManual": "يمكنك أيضًا إدخال عنوان tailnet أعلاه.",
+    "loadFailed": "تعذّر تحميل الأجهزة في tailnet.",
+    "retry": "إعادة المحاولة",
+    "empty": "لا توجد أجهزة في هذا الـ tailnet بعد."
   },
   "managedControls": {
     "retry": "تحديث الحالة",

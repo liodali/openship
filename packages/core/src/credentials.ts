@@ -35,7 +35,7 @@ import { COMPUTE_PROVIDERS } from "./compute/destinations";
 import { normalizeRegistryHost } from "./image-ref";
 
 /** What a credential is FOR. Consumers ask by capability, never by provider id. */
-export const CREDENTIAL_CAPABILITIES = ["image-pull", "dns", "migration", "git", "server", "secret-store", "backup"] as const;
+export const CREDENTIAL_CAPABILITIES = ["image-pull", "dns", "migration", "git", "server", "secret-store", "backup", "network"] as const;
 export type CredentialCapability = (typeof CREDENTIAL_CAPABILITIES)[number];
 
 export const ROUTING_DNS_PROVIDERS = ["cloudflare", "digitalocean"] as const;
@@ -511,6 +511,46 @@ export const CREDENTIAL_PROVIDERS = [
       { ...providerBillingField, fullAccessValue: "off", help: "For usage and invoices, grant account:read and billing:read on the team token." },
     ],
   },
+  {
+    id: "tailscale",
+    label: "Tailscale",
+    integration: { id: "tailscale", section: "other" },
+    capability: "network",
+    icon: "tailscale",
+    // One account sees the whole tailnet, so one credential per organization.
+    selector: null,
+    summary: "List the machines in your tailnet to connect them over SSH.",
+    fields: [
+      {
+        key: "tailnet",
+        label: "Tailnet",
+        type: "text",
+        required: true,
+        placeholder: "-",
+        help: "The tailnet ID from the admin console’s General page, or - for the tailnet that owns this credential.",
+      },
+      {
+        key: "clientId",
+        label: "OAuth client ID",
+        type: "text",
+        placeholder: "k123456…",
+        help: "Recommended: an OAuth client with Devices read access. It never expires and can only list machines. Leave empty to use an API access token instead.",
+      },
+      {
+        key: "clientSecret",
+        label: "OAuth client secret",
+        type: "secret",
+        placeholder: "tskey-client-…",
+      },
+      {
+        key: "apiKey",
+        label: "API access token",
+        type: "secret",
+        placeholder: "tskey-api-…",
+        help: "A personal key from the Keys page. It expires within 90 days and carries your own permissions.",
+      },
+    ],
+  },
 ] as const satisfies readonly CredentialProvider[];
 
 export type CredentialProviderId = (typeof CREDENTIAL_PROVIDERS)[number]["id"];
@@ -578,6 +618,16 @@ export function validateCredentialValues(
   if (provider.id === "cloudflare" && (cloudflareWorkersEnabled(values) || values.verifyR2 === "on" || values.readBilling === "on") &&
       !/^[a-f0-9]{32}$/.test(values.accountId?.trim() ?? "")) {
     errors.push("Enter the 32-character Cloudflare account ID");
+  }
+  if (provider.id === "tailscale") {
+    // Exactly one way in: an OAuth client (id + secret) or an API access token.
+    // On update a blank secret means "keep the stored one", so held counts.
+    const clientId = !!values.clientId?.trim();
+    const clientSecret = !!values.clientSecret?.trim() || held.has("clientSecret");
+    const apiKey = !!values.apiKey?.trim() || held.has("apiKey");
+    if (clientId !== clientSecret) errors.push("Enter both the OAuth client ID and its secret");
+    if (clientId && clientSecret && apiKey) errors.push("Use either an OAuth client or an API access token, not both");
+    if (!clientId && !clientSecret && !apiKey) errors.push("Enter an OAuth client or an API access token");
   }
   for (const field of provider.fields) {
     if (!field.required) continue;

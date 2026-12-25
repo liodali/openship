@@ -142,6 +142,41 @@ export type SshServerInput = Static<typeof SshServerInputSchema>;
 export type CreateServerInput = Static<typeof CreateServerInputSchema>;
 export type UpdateServerInput = Static<typeof UpdateServerInputSchema>;
 
+/** One machine of the connected Tailscale tailnet, as the Add Server picker lists it. */
+export const TailscaleDeviceSchema = Type.Object({
+  id: Type.String(),
+  /** MagicDNS name; empty when the device has none. */
+  name: Type.String(),
+  hostname: Type.String(),
+  addresses: Type.Array(Type.String()),
+  v4: nullableString,
+  os: Type.String(),
+  /** Recently connected to the Tailscale control server — not proof of an SSH route. */
+  online: Type.Boolean(),
+  lastSeen: nullableString,
+  tags: Type.Array(Type.String()),
+  authorized: Type.Boolean(),
+  blocksIncomingConnections: Type.Boolean(),
+  isExternal: Type.Boolean(),
+  /** Only the full device record carries this: native Tailscale SSH answers port 22. */
+  sshEnabled: Type.Optional(Type.Boolean()),
+  /** A server row in this organization that already dials this machine. */
+  registeredServerId: Type.Optional(Type.String()),
+}, { additionalProperties: false });
+export type TailscaleDevice = Static<typeof TailscaleDeviceSchema>;
+
+/** `connected: false` means no Tailscale account is connected for this organization. */
+export const TailscaleInventorySchema = Type.Union([
+  Type.Object({ connected: Type.Literal(false) }, { additionalProperties: false }),
+  Type.Object({
+    connected: Type.Literal(true),
+    credentialId: Type.String(),
+    tailnet: Type.String(),
+    devices: Type.Array(TailscaleDeviceSchema),
+  }, { additionalProperties: false }),
+]);
+export type TailscaleInventory = Static<typeof TailscaleInventorySchema>;
+
 /** Local server annotation; the full connection diagnosis belongs to reachability. */
 export const HostChannelSchema = Type.Object(
   {

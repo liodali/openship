@@ -339,6 +339,9 @@ export const endpoints = {
     serverPurchaseLink: "system/servers/purchase-link",
     server: (id: string) => `system/servers/${id}`,
     serverReachability: (id: string) => `system/servers/${id}/reachability`,
+    /** Read-only inventory of the connected Tailscale tailnet. */
+    tailscaleDevices: "system/tailscale/devices",
+    tailscaleDevice: (id: string) => `system/tailscale/devices/${encodeURIComponent(id)}`,
     serverDeletionPreview: (id: string) => `system/servers/${id}/deletion-preview`,
     serverRateLimit: (id: string) => `system/servers/${id}/rate-limit`,
     serverPortsScan: (id: string) => `system/servers/${id}/ports/scan`,

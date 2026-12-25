@@ -1246,13 +1246,28 @@
     "direct": "Прямой SSH",
     "hostname": "Хост доступа",
     "help": "Используйте имя хоста Cloudflare Access и учетные данные SSH вашего сервера. Выполните вход в Cloudflare на машине, где запущен OpenShip. Версия для Windows Desktop включает необходимый клиент; для других установок требуется cloudflared.",
-    "openAccess": "Открыть Cloudflare Access"
-  },
-  "connectionNetwork": {
-    "label": "Сеть",
-    "default": "Прямая сеть",
+    "openAccess": "Открыть Cloudflare Access",
     "tailscale": "Tailscale",
-    "help": "Связь с сервером через Tailscale: укажите его tailnet-адрес (100.64.0.0/10 или имя MagicDNS) и обычные учётные данные SSH. Хост контроллера должен быть присоединён к tailnet. Нативный Tailscale SSH на порту 22 не используется."
+    "tailscaleHelp": "Связь с сервером через Tailscale: укажите его tailnet-адрес (100.64.0.0/10 или имя MagicDNS) и обычные учётные данные SSH. Хост контроллера должен быть присоединён к tailnet. Нативный Tailscale SSH на порту 22 не используется."
+  },
+  "tailscale": {
+    "machine": "Машина",
+    "manual": "Ввести адрес вручную",
+    "online": "В сети",
+    "offline": "Не в сети",
+    "registered": "Уже подключена",
+    "registeredNote": "Эта машина уже подключена как сервер. Повторное добавление создаст вторую запись сервера.",
+    "offlineNote": "Эта машина не в сети. Перед проверкой соединения убедитесь, что на ней запущен Tailscale.",
+    "blocksIncomingNote": "Эта машина блокирует входящие соединения Tailscale. Сначала разрешите их в её настройках Tailscale.",
+    "sshEnabledNote": "На этой машине включён Tailscale SSH, он отвечает на порту 22. Укажите порт обычного SSH-сервера, иначе проверка соединения не пройдёт.",
+    "connectTitle": "Подключить аккаунт Tailscale",
+    "connectBody": "Выберите машину из своей tailnet вместо ввода адреса. Openship только выводит список устройств и никогда не меняет вашу tailnet.",
+    "connectAction": "Подключить аккаунт Tailscale",
+    "noPermission": "Попросите администратора организации подключить аккаунт Tailscale или введите tailnet-адрес выше.",
+    "orManual": "Также можно ввести tailnet-адрес выше.",
+    "loadFailed": "Не удалось загрузить машины вашей tailnet.",
+    "retry": "Повторить",
+    "empty": "В этой tailnet пока нет машин."
   },
   "managedControls": {
     "retry": "Обновить статус",

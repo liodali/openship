@@ -1233,13 +1233,28 @@
     "direct": "Doğrudan SSH",
     "hostname": "Access ana makine adı",
     "help": "Cloudflare Access ana makine adını ve sunucunuzun SSH kimlik bilgilerini kullanın. OpenShip’i çalıştıran makinede Cloudflare oturumunu açın. Windows uygulaması gerekli istemciyi içerir; diğer kurulumlar cloudflared gerektirir.",
-    "openAccess": "Cloudflare Access’i aç"
-  },
-  "connectionNetwork": {
-    "label": "Ağ",
-    "default": "Doğrudan ağ",
+    "openAccess": "Cloudflare Access’i aç",
     "tailscale": "Tailscale",
-    "help": "Sunucuya Tailscale üzerinden ulaşır: tailnet adresini (100.64.0.0/10 veya bir MagicDNS adı) normal SSH kimlik bilgileriyle girin. Kontrolcü ana makinesi tailnet'e katılmış olmalıdır. 22. portta yerel Tailscale SSH kullanılmaz."
+    "tailscaleHelp": "Sunucuya Tailscale üzerinden ulaşır: tailnet adresini (100.64.0.0/10 veya bir MagicDNS adı) normal SSH kimlik bilgileriyle girin. Kontrolcü ana makinesi tailnet'e katılmış olmalıdır. 22. portta yerel Tailscale SSH kullanılmaz."
+  },
+  "tailscale": {
+    "machine": "Makine",
+    "manual": "Adresi elle gir",
+    "online": "Çevrimiçi",
+    "offline": "Çevrimdışı",
+    "registered": "Zaten bağlı",
+    "registeredNote": "Bu makine zaten bir sunucu olarak bağlı. Yeniden eklemek ikinci bir sunucu kaydı oluşturur.",
+    "offlineNote": "Bu makine çevrimdışı. Bağlantıyı test etmeden önce makinede Tailscale'in çalıştığından emin olun.",
+    "blocksIncomingNote": "Bu makine gelen Tailscale bağlantılarını engelliyor. Önce Tailscale ayarlarında izin verin.",
+    "sshEnabledNote": "Bu makinede Tailscale SSH etkin ve 22. portta yanıt veriyor. Normal SSH sunucusunun portunu kullanın, aksi halde bağlantı testi başarısız olur.",
+    "connectTitle": "Tailscale hesabınızı bağlayın",
+    "connectBody": "Adresini yazmak yerine tailnet'inizden bir makine seçin. Openship yalnızca cihazları listeler ve tailnet'inizi asla değiştirmez.",
+    "connectAction": "Tailscale hesabı bağla",
+    "noPermission": "Tailscale hesabını bağlamasını bir kuruluş yöneticisinden isteyin ya da tailnet adresini yukarıya girin.",
+    "orManual": "Tailnet adresini yukarıya da girebilirsiniz.",
+    "loadFailed": "Tailnet'inizdeki makineler yüklenemedi.",
+    "retry": "Yeniden dene",
+    "empty": "Bu tailnet'te henüz makine yok."
   },
   "acquire": {
     "connected": {
