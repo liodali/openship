@@ -50,7 +50,15 @@ import { decryptSecretField } from "./credential-encryption";
 import { operatorSshKeyRoots, resolveSafeSshKeyPath } from "./ssh-key-path";
 import { isLocalHostRow } from "./box-org";
 import { assertOperatorSshAccess } from "./operator-ssh-access";
-import { assertSshDestination, normalizeSshConnectionNetwork, normalizeSshTransport, parseSshTuningArgs, safeErrorMessage } from "@repo/core";
+import {
+  assertSshDestination,
+  isTailscaleSshAuth,
+  normalizeSshConnectionNetwork,
+  normalizeSshTransport,
+  parseSshTuningArgs,
+  safeErrorMessage,
+  TAILSCALE_SSH_PORT,
+} from "@repo/core";
 import { assertNativeSshSettings } from "../native/execution-policy";
 import { resolvePinnedHost, resolveTailnetHost } from "./ssrf-guard";
 import { AppError } from "@repo/core";
@@ -193,6 +201,19 @@ export async function buildSshConfig(
     config.useSystemSsh = true;
     const sock = await resolveSshAuthSock();
     if (sock) config.sshAgent = sock;
+  } else if (isTailscaleSshAuth(settings.sshAuthMethod)) {
+    // Tailscale SSH. The destination's tailscaled is the SSH server on the
+    // tailnet address and authenticates by tailnet identity, so nothing is
+    // decrypted and nothing is dialed with a credential: the client offers
+    // only SSH's "none" method. The tailnet's SSH policy — never anything
+    // stored on this row — decides whether that is accepted. Tailscale SSH
+    // listens on port 22 of the tailnet address only, whatever port the
+    // machine's ordinary sshd uses.
+    if (connectionNetwork !== "tailscale") {
+      throw new AppError("Tailscale SSH is only available on a Tailscale connection.", 400, "INVALID_SSH_AUTH_METHOD");
+    }
+    config.tailscaleSsh = true;
+    config.port = TAILSCALE_SSH_PORT;
   } else {
     return null;
   }
@@ -1030,9 +1051,13 @@ export class SshConnectionManager {
     const endpoint = { target: `${server.sshUser ?? "root"}@${host}:${port}`, host, port };
     if (inCooldown) return { reachable: false, code: "cooldown", ...endpoint };
 
-    if (server.sshTransport === "cloudflare" || server.sshJumpHost?.trim() || server.sshAuthMethod === "agent") {
+    if (server.sshTransport === "cloudflare" || server.sshJumpHost?.trim() || server.sshAuthMethod === "agent" ||
+        server.sshAuthMethod === "tailscale") {
       // An Access application answers HTTPS and a bastion has its own endpoint.
       // Prove the saved SSH route instead of declaring a blocked public :22 offline.
+      // Tailscale SSH too: its server accepts the TCP connection and the key
+      // exchange even when the tailnet policy refuses the login, so only the
+      // real handshake tells "reachable and allowed" from "reachable, refused".
       try {
         await this.withExecutor(serverId, executor => executor.exec("true", { timeout: timeoutMs }));
         return { reachable: true, code: "ok" };
