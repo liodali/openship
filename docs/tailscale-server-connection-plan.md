@@ -102,6 +102,20 @@ a transport:
 - **Reachability proves the handshake.** The Tailscale SSH server completes TCP
   and key exchange even when it refuses the login, so a TCP probe would call a
   refused server reachable; these rows are probed with a real command.
+- **The controller's tailnet identity is an operator credential.** It sends
+  nothing, so what gets signed in is the control plane's own tailnet membership.
+  Only the organization that owns the box may use it — the same gate as the
+  operator's agent and Cloudflare tunnel identity — and it is never lent to
+  another organization, including through a server-backed backup.
+- **Backups follow the server.** A server that backs up to itself over SFTP
+  keeps working after the switch: the hydration marks the destination as signing
+  in by tailnet identity, and the adapter connects with nothing to decrypt.
+- **Three guards required a credential.** The executor's constructor, the Docker
+  transport and the backup hydration each refused a config with no key and no
+  password. A server could be saved but never reached, and the test that should
+  have caught it mocked the connectivity check one layer above the first guard.
+  Tests for this path now fake only the socket and run the real factory and
+  executor.
 
 Prerequisites on the tailnet, both the operator's: an SSH rule with action
 `accept` for the controller's identity, and Tailscale SSH enabled on the target
