@@ -73,6 +73,48 @@ design, and the controller's own health check flags SELinux as possibly
 breaking it. Assisted enrollment (phase 4) and provider-created destinations
 (phase 5) remain separate slices.
 
+### Delivered: Tailscale SSH — sign-in by tailnet identity
+
+Section 10 assumed native Tailscale SSH needed its own executor because the
+`tailscale ssh` client would have to run on the controller host. That was wrong,
+and the cheaper design is also the better one. **Tailscale SSH is something the
+server does**: the destination's `tailscaled` takes over port 22 on its tailnet
+address and decides by tailnet identity who may log in as which user. Any SSH
+client can connect, including Openship's existing `ssh2` executor, which with no
+credential configured offers only SSH's `none` method.
+
+So Tailscale SSH is an authentication method (`sshAuthMethod: "tailscale"`), not
+a transport:
+
+- **No credential is stored or sent.** `buildSshConfig` sets `tailscaleSsh` and
+  fixes the port to 22 — the only port Tailscale SSH listens on, whatever the
+  machine's ordinary sshd uses. A stale key from an earlier method is cleared.
+- **Validation** at save time and at the sink: it requires the Tailscale
+  connection, direct transport, no jump host, and port 22.
+- **The policy is the tailnet admin's.** Tailscale's default SSH rule only
+  covers a member's own devices after a browser check, so tagged servers need an
+  explicit `accept` rule; a `check` action needs a browser approval Openship
+  cannot give. Openship never edits the policy.
+- **A refusal is reported in the server's own words.** Tailscale SSH answers a
+  connection the policy does not allow by sending the reason as an SSH banner
+  and closing, with no error. The connect path now reads that banner and names
+  the policy instead of advising a firewall fix.
+- **Reachability proves the handshake.** The Tailscale SSH server completes TCP
+  and key exchange even when it refuses the login, so a TCP probe would call a
+  refused server reachable; these rows are probed with a real command.
+
+Prerequisites on the tailnet, both the operator's: an SSH rule with action
+`accept` for the controller's identity, and Tailscale SSH enabled on the target
+(`tailscale set --ssh`). Verified live before the policy change: from inside the
+API container the handshake reaches the auth step and the server answers
+"tailnet policy does not permit you to SSH to this node" — so everything up to
+the policy is proven.
+
+Still to validate against a permitted machine: file transfer, the Docker API
+channel, the terminal and port forwarding, which depend on what the Tailscale
+SSH server supports; the form's machine picker already reports whether a
+machine has Tailscale SSH switched on.
+
 
 ## 1. Objective
 
