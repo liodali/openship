@@ -57,6 +57,10 @@ function toSshConfig(opts: DockerConnectionOptions): SshConfig {
     sshJumpHost: opts.sshJumpHost,
     sshArgs: opts.sshArgs,
     useSystemSsh: opts.useSystemSsh,
+    // Carried so the bridge's own connections report a Tailscale SSH refusal
+    // in the server's words, and are held to the same connection pairing.
+    tailscaleSsh: opts.tailscaleSsh,
+    connectionNetwork: opts.connectionNetwork,
   };
 }
 

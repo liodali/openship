@@ -1083,6 +1083,8 @@ function toDockerSshTransport(ssh: SshConfig, executor: CommandExecutor): Docker
     sshJumpHost: ssh.sshJumpHost,
     sshArgs: ssh.sshArgs,
     useSystemSsh: ssh.useSystemSsh,
+    tailscaleSsh: ssh.tailscaleSsh,
+    connectionNetwork: ssh.connectionNetwork,
   };
 }
 

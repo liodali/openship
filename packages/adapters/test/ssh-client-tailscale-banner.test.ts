@@ -13,10 +13,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   script: "close" as "close" | "ready" | "auth-error" | "timeout",
   banner: "",
+  connects: 0,
 }));
 vi.mock("ssh2", () => ({
   Client: class FakeClient extends EventEmitter {
     connect() {
+      h.connects += 1;
       queueMicrotask(() => {
         if (h.script === "ready") return void this.emit("ready");
         if (h.script === "auth-error")
@@ -66,6 +68,10 @@ afterEach(() => {
   h.banner = "";
 });
 
+import { createExecutor } from "../src/system/executor";
+import { SshExecutor } from "../src/system/ssh-executor";
+import { resolveDockerTransport } from "../src/runtime/docker-transport";
+
 describe("connectSshClient with Tailscale SSH", () => {
   it("resolves with no credential once the tailnet accepts the connection", async () => {
     h.script = "ready";
@@ -104,5 +110,42 @@ describe("connectSshClient with Tailscale SSH", () => {
     const message = await failure({ host: "203.0.113.10", username: "root" });
     expect(message).toContain('the server said "MaxStartups 10:30:60" and closed the connection');
     expect(message).toMatch(/Cannot reach root@203\.0\.113\.10/);
+  });
+});
+
+describe("a credential-free config through the real factories", () => {
+  it("builds the ordinary SSH executor for a validated Tailscale SSH config", () => {
+    expect(createExecutor(peer)).toBeInstanceOf(SshExecutor);
+  });
+
+  it("still refuses a config with neither a credential nor that flag", () => {
+    expect(() => createExecutor({ host: "100.64.0.1", port: 22, username: "rocky" })).toThrow(
+      /requires one of privateKey, sshAgent, or password/,
+    );
+  });
+
+  it("holds the flag to its connection at the dial, before anything is sent", async () => {
+    const before = h.connects;
+    await expect(failure({ ...peer, connectionNetwork: "default" })).resolves.toMatch(
+      /only available on a Tailscale connection/,
+    );
+    await expect(failure({ ...peer, connectionNetwork: undefined })).resolves.toMatch(
+      /only available on a Tailscale connection/,
+    );
+    await expect(failure({ ...peer, port: 2222 })).resolves.toMatch(/listens on port 22/);
+    await expect(failure({ ...peer, sshJumpHost: "bastion.example.test" })).resolves.toMatch(
+      /only available on a Tailscale connection/,
+    );
+    expect(h.connects).toBe(before);
+  });
+
+  it("lets the Docker transport — what deployments use — run over it too", () => {
+    const base = { transport: "ssh" as const, host: "100.64.0.1", port: 22, username: "rocky" };
+    expect(() =>
+      resolveDockerTransport({ ...base, tailscaleSsh: true, connectionNetwork: "tailscale" }),
+    ).not.toThrow();
+    expect(() => resolveDockerTransport(base)).toThrow(
+      /requires one of privateKey, sshAgent, or password/,
+    );
   });
 });

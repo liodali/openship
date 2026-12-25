@@ -118,7 +118,12 @@ export class SshExecutor implements CommandExecutor {
   private reverseListenerClient: SshClient | null = null;
 
   constructor(config: SshConfig) {
-    if (!config.privateKey && !config.sshAgent && !config.password) {
+    // Tailscale SSH is the one credential-free connection: the destination's
+    // tailscaled is the SSH server and the tailnet identity is the credential,
+    // so ssh2 offers only SSH's "none" method. The flag is not trusted on its
+    // own — `buildSshConfig` sets it after validating the connection, and
+    // `assertSshDestination` re-checks the pairing where the dial happens.
+    if (!config.privateKey && !config.sshAgent && !config.password && !config.tailscaleSsh) {
       throw new Error("SSH requires one of privateKey, sshAgent, or password.");
     }
     this.config = config;
