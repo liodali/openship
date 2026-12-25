@@ -1,13 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { repos } from "@repo/db";
-import { connOk } from "@repo/core";
 import { createShip } from "@repo/sdk/native";
 import { OpenshipClient } from "@repo/sdk/client";
 import { seedOwner } from "../jobs/_harness";
 import { getPlatformKernel } from "@repo/platform/engine/lib/platform";
-import { buildSshConfig } from "@repo/platform/engine/lib/ssh-manager";
-import * as connectivity from "@repo/platform/engine/lib/connectivity";
+import { buildSshConfig, sshManager } from "@repo/platform/engine/lib/ssh-manager";
 import { serverResourceRoutes } from "../../../src/modules/system/server-resource.routes";
 import { serverManagementRoutes } from "../../../src/modules/system/server-management.routes";
 import { handleApiError } from "../../../src/middleware/error-handler";
@@ -15,20 +13,72 @@ import { healthRoutes } from "../../../src/modules/health/health.routes";
 
 /**
  * Tailscale SSH as an authentication method: the destination's tailscaled is the
- * SSH server, tailnet identity is the credential, and Openship sends none. What
- * is worth pinning is therefore what must NOT be there — no password, no key,
- * no agent — and that the one setting that is fixed (port 22, the only port
- * Tailscale SSH listens on) cannot be saved as anything else.
+ * SSH server, tailnet identity is the credential, and Openship sends none.
+ *
+ * Only the socket is faked here. Everything above it is real — the HTTP route,
+ * buildSshConfig, the executor factory, the SSH executor and its connect path —
+ * because that is where a credential-free config can be refused by a guard that
+ * assumed every connection carries a key or a password. Mocking the connectivity
+ * check is what hid exactly that.
  */
+const wire = vi.hoisted(() => ({
+  connects: [] as Array<Record<string, unknown>>,
+  commands: [] as string[],
+}));
+vi.mock("ssh2", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { Readable } = await import("node:stream");
+  return {
+    Client: class extends EventEmitter {
+      connect(config: Record<string, unknown>) {
+        wire.connects.push(config);
+        queueMicrotask(() => this.emit("ready"));
+        return this;
+      }
+      exec(command: string, callback: (error: Error | undefined, stream: unknown) => void) {
+        wire.commands.push(command);
+        // Just enough of a channel for the executor and for the Docker bridge
+        // that a server read also opens: a no-op sink for anything written to it.
+        const channel = Object.assign(new EventEmitter(), {
+          stderr: new Readable({ read() {} }),
+          write: () => true,
+          pipe: () => channel,
+          destroy: () => channel,
+          close() {
+            channel.emit("close", 0);
+          },
+        });
+        callback(undefined, channel);
+        queueMicrotask(() => {
+          if (/echo ok$/.test(command)) {
+            channel.emit("data", Buffer.from("ok\n"));
+            channel.emit("exit", 0);
+            channel.emit("close", 0);
+            return;
+          }
+          // Anything else (the Docker bridge's probe) ends at once, without a daemon behind it.
+          channel.emit("exit", 1);
+          channel.emit("close", 1);
+        });
+        return channel;
+      }
+      end() {
+        this.emit("close");
+      }
+    },
+  };
+});
+
 const app = new Hono()
   .onError(handleApiError)
   .route("/api/health", healthRoutes)
   .route("/api/system", serverResourceRoutes)
   .route("/api/system", serverManagementRoutes);
 
-let foundingOwner: Awaited<ReturnType<typeof seedOwner>> | undefined;
+/** The founding admin's organization — the one that owns this box. */
+let boxOwner: Awaited<ReturnType<typeof seedOwner>> | undefined;
 async function clients() {
-  const owner = (foundingOwner ??= await seedOwner());
+  const owner = (boxOwner ??= await seedOwner({ instanceAdmin: true }));
   const user = (await repos.user.findById(owner.userId))!;
   const ship = createShip({
     platform: getPlatformKernel(),
@@ -48,7 +98,19 @@ async function clients() {
   }).servers;
   return { native, remote, owner };
 }
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  wire.connects = [];
+  wire.commands = [];
+});
+
+/** The connection opened by the executor offers none of these, not even as an
+ *  empty value: ssh2 would then try it as a method. */
+function expectCredentialFree(config: Record<string, unknown>) {
+  for (const method of ["password", "privateKey", "passphrase", "agent"]) {
+    expect(config[method], method).toBeUndefined();
+  }
+}
 
 /** A tailnet literal: resolves without DNS and satisfies the tailnet policy. */
 const peer = "100.64.0.1";
@@ -60,8 +122,10 @@ const tailscale = {
 
 describe("Tailscale SSH authentication", () => {
   it("dials the tailnet address on port 22 with no credential of any kind", async () => {
+    const { owner } = await clients();
     const config = await buildSshConfig({
       ...tailscale,
+      organizationId: owner.orgId,
       sshPort: 2222,
       sshPassword: "ignored",
       sshPrivateKey: "ignored",
@@ -82,12 +146,21 @@ describe("Tailscale SSH authentication", () => {
   });
 
   it("needs the Tailscale connection — at the sink, not only when saving", async () => {
+    const { owner } = await clients();
     await expect(
-      buildSshConfig({ sshHost: peer, sshAuthMethod: "tailscale" }),
-    ).rejects.toMatchObject({ code: "INVALID_SSH_AUTH_METHOD" });
-    await expect(buildSshConfig({ ...tailscale, sshTransport: "cloudflare" })).rejects.toThrow();
+      buildSshConfig({ sshHost: peer, sshAuthMethod: "tailscale", organizationId: owner.orgId }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SSH_AUTH_METHOD",
+    });
     await expect(
-      buildSshConfig({ ...tailscale, sshJumpHost: "bastion.example.test" }),
+      buildSshConfig({ ...tailscale, organizationId: owner.orgId, sshTransport: "cloudflare" }),
+    ).rejects.toThrow();
+    await expect(
+      buildSshConfig({
+        ...tailscale,
+        organizationId: owner.orgId,
+        sshJumpHost: "bastion.example.test",
+      }),
     ).rejects.toThrow();
   });
 
@@ -120,11 +193,9 @@ describe("Tailscale SSH authentication", () => {
     const { native, remote, owner } = await clients();
     const before = (await repos.server.listByOrganization(owner.orgId)).length;
     for (const client of [native, remote]) {
-      // Tailscale SSH only exists on a Tailscale connection.
       await expect(client.create({ sshHost: peer, sshAuthMethod: "tailscale" })).rejects.toThrow(
         /only available on a Tailscale connection/,
       );
-      // It listens on 22 of the tailnet address, never on another port.
       await expect(client.create({ ...tailscale, sshPort: 2222 })).rejects.toThrow(/port 22/);
       await expect(client.create({ ...tailscale, sshTransport: "cloudflare" })).rejects.toThrow();
       await expect(
@@ -150,7 +221,6 @@ describe("Tailscale SSH authentication", () => {
       connectionNetwork: "tailscale",
       sshAuthMethod: "tailscale",
     });
-    // Leaving Tailscale means choosing an ordinary credential in the same edit.
     await native.update(server.id, {
       connectionNetwork: "default",
       sshAuthMethod: "password",
@@ -162,16 +232,70 @@ describe("Tailscale SSH authentication", () => {
     });
   });
 
-  it("tests a connection with the same credential-free configuration it will dial", async () => {
-    const check = vi.spyOn(connectivity, "runConnectivityCheck").mockResolvedValue(connOk(1));
+  it("tests a connection through the real executor with nothing but the socket faked", async () => {
     const { native, remote } = await clients();
     for (const client of [native, remote]) {
-      await client.testConnection({ ...tailscale, sshPort: 2222 });
-      const config = check.mock.calls.at(-1)?.[1] as Record<string, unknown>;
-      expect(check.mock.calls.at(-1)?.[0]).toBe("ssh");
-      expect(config).toMatchObject({ host: peer, port: 22, tailscaleSsh: true });
-      expect(config).not.toHaveProperty("password");
-      expect(config).not.toHaveProperty("privateKey");
+      wire.connects = [];
+      const result = await client.testConnection({ ...tailscale, sshPort: 2222 });
+      expect(result).toMatchObject({ ok: true });
+      // The executor factory built an executor for a config with no credential,
+      // and the connection it opened carried none.
+      expect(wire.connects).toHaveLength(1);
+      expect(wire.connects[0]).toMatchObject({ host: peer, port: 22, username: "root" });
+      expectCredentialFree(wire.connects[0]!);
+      expect(wire.commands.at(-1)).toMatch(/echo ok$/);
     }
+  });
+
+  it("runs a saved server's commands the same way — the path deployments and terminals take", async () => {
+    const { native } = await clients();
+    const server = await native.create(tailscale);
+    wire.connects = [];
+    const out = await sshManager.withExecutor(server.id, (executor) => executor.exec("echo ok"));
+    expect(out.trim()).toBe("ok");
+    expect(wire.connects).toHaveLength(1);
+    expect(wire.connects[0]).toMatchObject({ host: peer, port: 22, username: "root" });
+    expectCredentialFree(wire.connects[0]!);
+    sshManager.invalidate(server.id);
+  });
+});
+
+describe("the controller's tailnet identity belongs to the organization that owns the box", () => {
+  it("is not lent to another organization, at creation or when building its config", async () => {
+    const { native, remote } = await clients();
+    const other = await seedOwner();
+    const before = (await repos.server.listByOrganization(other.orgId)).length;
+    await expect(
+      buildSshConfig({ ...tailscale, organizationId: other.orgId }),
+    ).rejects.toMatchObject({
+      code: "OPERATOR_SSH_ACCESS_REQUIRED",
+      message: expect.stringContaining("tailnet identity"),
+    });
+    for (const client of [native, remote]) {
+      // The SDK for the foreign organization.
+      const user = (await repos.user.findById(other.userId))!;
+      const ship = createShip({
+        platform: getPlatformKernel(),
+        identity: {
+          resolve: async () => ({
+            user: { id: user.id, email: user.email, name: user.name },
+            sessionId: "tailscale-ssh-foreign",
+          }),
+        },
+      });
+      const foreign = (await ship.scope({ identity: "verified", organizationId: other.orgId }))
+        .servers;
+      await expect(foreign.create(tailscale)).rejects.toMatchObject({
+        code: "OPERATOR_SSH_ACCESS_REQUIRED",
+      });
+    }
+    const response = await app.request("/api/system/servers", {
+      method: "POST",
+      headers: { ...other.auth, "Content-Type": "application/json" },
+      body: JSON.stringify(tailscale),
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "OPERATOR_SSH_ACCESS_REQUIRED" });
+    expect((await repos.server.listByOrganization(other.orgId)).length).toBe(before);
   });
 });

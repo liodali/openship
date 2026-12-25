@@ -48,6 +48,15 @@ const app = new Hono()
   .onError(handleApiError)
   .route("/api/system", serverResourceRoutes)
   .route("/api/system", serverManagementRoutes);
+/** Tailscale SSH sends no credential: the identity that gets signed in is this
+ *  control plane's own tailnet membership. It is an operator credential. */
+const tailscale = (organizationId: string) => ({
+  organizationId,
+  sshHost: "100.64.0.1",
+  sshUser: "root",
+  sshAuthMethod: "tailscale",
+  connectionNetwork: "tailscale",
+});
 
 describe("control-plane SSH credentials", () => {
   it("does not lend the operator's key file to another tenant's server", async () => {
@@ -77,8 +86,32 @@ describe("control-plane SSH credentials", () => {
       code: "OPERATOR_SSH_ACCESS_REQUIRED",
     });
   });
+  it("does not lend the operator's tailnet identity to another tenant's server", async () => {
+    await expect(buildSshConfig(tailscale(other.orgId))).rejects.toMatchObject({
+      code: "OPERATOR_SSH_ACCESS_REQUIRED",
+      message: expect.stringContaining("tailnet identity"),
+    });
+  });
+  it("keeps it working for the host-owning organization", async () => {
+    expect(await buildSshConfig(tailscale(owner.orgId))).toMatchObject({
+      tailscaleSsh: true,
+      port: 22,
+    });
+  });
+  it("never lends the tailnet identity to Cloud tenants either, founding account included", async () => {
+    env.CLOUD_MODE = true;
+    vi.stubEnv("OPENSHIP_NATIVE", "true");
+    vi.stubEnv("OPENSHIP_NATIVE_ALLOW_HOST_EXECUTION", "true");
+    // The ownership gate answers first — before the capability one — so a
+    // Cloud tenant is refused in terms of the identity, not of the feature.
+    await expect(buildSshConfig(tailscale(owner.orgId))).rejects.toMatchObject({
+      code: "OPERATOR_SSH_ACCESS_REQUIRED",
+      message: expect.stringContaining("tailnet identity"),
+    });
+  });
   it.each([
     { sshAuthMethod: "agent" },
+    { sshAuthMethod: "tailscale", connectionNetwork: "tailscale" },
     { sshAuthMethod: "password", sshTransport: "cloudflare" },
     { sshAuthMethod: "password", sshJumpHost: "bastion.example.test" },
   ])(
@@ -100,5 +133,46 @@ describe("control-plane SSH credentials", () => {
       serverId: server.id,
     });
     await expect(toAdapterRow(row)).rejects.toMatchObject({ code: "OPERATOR_SSH_ACCESS_REQUIRED" });
+  });
+  it("does not lend the tailnet identity through a backup either", async () => {
+    const server = await repos.server.create({ ...tailscale(other.orgId), sshPort: 1234 });
+    const row = await seedBackupDestination(other.orgId, {
+      kind: "openship_server",
+      serverId: server.id,
+    });
+    await expect(toAdapterRow(row)).rejects.toMatchObject({ code: "OPERATOR_SSH_ACCESS_REQUIRED" });
+  });
+});
+
+describe("a server-backed backup after the server switches to Tailscale SSH", () => {
+  it("keeps working for the host-owning organization, with no credential to decrypt", async () => {
+    const server = await repos.server.create({ ...tailscale(owner.orgId), sshPort: 1234 });
+    const row = await seedBackupDestination(owner.orgId, {
+      kind: "openship_server",
+      serverId: server.id,
+    });
+    const hydrated = await toAdapterRow(row);
+    expect(hydrated).toMatchObject({
+      kind: "openship_server",
+      sshHost: "100.64.0.1",
+      // Tailscale SSH listens on 22, not on the port the machine's sshd uses.
+      sshPort: 22,
+      sshUser: "root",
+      sftpTailscaleSsh: true,
+      sftpPasswordEnc: null,
+      sftpPrivateKeyEnc: null,
+      sftpKeyPassphraseEnc: null,
+    });
+  });
+  it("refuses a server that carries Tailscale SSH outside a Tailscale connection", async () => {
+    const server = await repos.server.create({
+      ...tailscale(owner.orgId),
+      connectionNetwork: "default",
+    });
+    const row = await seedBackupDestination(owner.orgId, {
+      kind: "openship_server",
+      serverId: server.id,
+    });
+    await expect(toAdapterRow(row)).rejects.toThrow(/outside a Tailscale connection/);
   });
 });
