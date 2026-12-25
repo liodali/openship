@@ -1242,6 +1242,9 @@
   },
   "tailscale": {
     "machine": "Máquina",
+    "current": "Esta máquina",
+    "currentChip": "Actual",
+    "currentNote": "En esta máquina se ejecuta Openship; las implementaciones usan el canal local, por lo que no puede añadirse como destino de implementación.",
     "manual": "Introducir la dirección manualmente",
     "online": "En línea",
     "offline": "Sin conexión",

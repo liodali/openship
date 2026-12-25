@@ -1255,6 +1255,9 @@
   },
   "tailscale": {
     "machine": "Machine",
+    "current": "This machine",
+    "currentChip": "Current",
+    "currentNote": "This machine runs Openship itself — deploys to it use the local connection, so it can't be added as a deploy target.",
     "manual": "Enter the address manually",
     "online": "Online",
     "offline": "Offline",

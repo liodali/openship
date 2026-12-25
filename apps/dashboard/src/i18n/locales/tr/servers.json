@@ -1242,6 +1242,9 @@
   },
   "tailscale": {
     "machine": "Makine",
+    "current": "Bu makine",
+    "currentChip": "Mevcut",
+    "currentNote": "Openship bu makinede çalışıyor; dağıtımlar yerel kanalı kullanır, bu yüzden dağıtım hedefi olarak eklenemez.",
     "manual": "Adresi elle gir",
     "online": "Çevrimiçi",
     "offline": "Çevrimdışı",

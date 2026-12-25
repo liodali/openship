@@ -35,9 +35,54 @@ const INVENTORY_TTL_MS = 30_000;
 const VERIFIED_TTL_MS = 3_600_000;
 const inventory = new Map<string, { at: number; devices: TailscaleDeviceView[] }>();
 
+/** Which list entry is the controller itself, so the picker can show it as the
+ *  machine Openship runs on rather than offer it as a deploy target. Read from
+ *  the host's own Tailscale state through the host channel — best effort: an
+ *  install with host control off, or a host without Tailscale, marks nothing.
+ *  The identity rarely changes (an hour), and a failed read is retried after
+ *  five minutes so a cold host isn't branded forever. */
+const CONTROLLER_TTL_MS = 3_600_000;
+const CONTROLLER_RETRY_MS = 300_000;
+let controllerIdentityCache: { at: number; name: string; ips: string[] } | null = null;
+let controllerAttemptAt = 0;
+
+async function controllerIdentity(): Promise<{ name: string; ips: string[] } | null> {
+  if (controllerIdentityCache && Date.now() - controllerIdentityCache.at < CONTROLLER_TTL_MS)
+    return controllerIdentityCache;
+  if (Date.now() - controllerAttemptAt < CONTROLLER_RETRY_MS) return controllerIdentityCache;
+  controllerAttemptAt = Date.now();
+  try {
+    // Dynamic for the same reason every host-exec import here is: this must not
+    // drag the SSH stack in before something has actually needed the host.
+    const { createHostExecutor } = await import("@repo/adapters");
+    const status = await createHostExecutor().exec(
+      "sudo -n tailscale status --json 2>/dev/null || tailscale status --json",
+      { timeout: 12_000 },
+    );
+    const self =
+      (JSON.parse(status) as { Self?: { DNSName?: string; TailscaleIPs?: string[] } }).Self ?? {};
+    const name = (self.DNSName ?? "").replace(/\.+$/, "").toLowerCase();
+    const ips = Array.isArray(self.TailscaleIPs)
+      ? self.TailscaleIPs.filter((ip): ip is string => typeof ip === "string")
+      : [];
+    if (!name && ips.length === 0) {
+      controllerIdentityCache = null;
+      return null;
+    }
+    controllerIdentityCache = { at: Date.now(), name, ips };
+    return controllerIdentityCache;
+  } catch {
+    // A host without working Tailscale or host control: no machine gets marked,
+    // and the picker stays fully usable.
+    return null;
+  }
+}
+
 export interface TailscaleInventoryDevice extends TailscaleDeviceView {
   /** The server row in this organization that already dials this machine. */
   registeredServerId?: string;
+  /** This machine is the controller itself: shown as "current", not offered. */
+  isController?: boolean;
 }
 
 export type TailscaleInventory =
@@ -150,18 +195,27 @@ export async function tailscaleInventory(
   }
 
   const registered = await registeredByHost(ctx.organizationId);
+  const identity = await controllerIdentity();
+  const isController = (device: TailscaleDeviceView): boolean =>
+    identity !== null &&
+    ((device.name !== "" && identity.name !== "" && device.name.toLowerCase() === identity.name) ||
+      device.addresses.some((address) => identity.ips.includes(address)));
   const annotate = (device: TailscaleDeviceView): TailscaleInventoryDevice => {
     const registeredServerId = [device.name, device.v4 ?? ""]
       .map((h) => registered.get(h.toLowerCase()))
       .find(Boolean);
-    return { ...device, ...(registeredServerId ? { registeredServerId } : {}) };
+    return {
+      ...device,
+      ...(registeredServerId ? { registeredServerId } : {}),
+      ...(isController(device) ? { isController: true } : {}),
+    };
   };
   return {
     connected: true,
     credentialId: row.id,
     tailnet,
     devices: devices
-      .map(annotate)
+      .map((d) => annotate(d))
       .sort((a, b) => Number(b.online) - Number(a.online) || a.hostname.localeCompare(b.hostname)),
   };
 }
@@ -184,13 +238,24 @@ export async function tailscaleDeviceDetail(
   const device = await call(ctx.organizationId, row, () => getTailnetDevice(auth, deviceId));
   if (!device) throw new NotFoundError("Tailscale device", deviceId);
   const registered = await registeredByHost(ctx.organizationId);
+  const identity = await controllerIdentity();
   const registeredServerId = [device.name, device.v4 ?? ""]
     .map((h) => registered.get(h.toLowerCase()))
     .find(Boolean);
-  return { ...device, ...(registeredServerId ? { registeredServerId } : {}) };
+  return {
+    ...device,
+    ...(registeredServerId ? { registeredServerId } : {}),
+    ...(identity !== null &&
+    ((device.name !== "" && identity.name !== "" && device.name.toLowerCase() === identity.name) ||
+      device.addresses.some((address) => identity.ips.includes(address)))
+      ? { isController: true }
+      : {}),
+  };
 }
 
 /** Test seam. */
 export function forgetTailscaleInventory(): void {
   inventory.clear();
+  controllerIdentityCache = null;
+  controllerAttemptAt = 0;
 }

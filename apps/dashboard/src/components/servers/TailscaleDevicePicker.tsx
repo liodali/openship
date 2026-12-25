@@ -249,18 +249,31 @@ export function TailscaleDevicePicker({
             label: copy.manual,
             icon: <Icon name="server" className="size-4 text-muted-foreground" />,
           },
-          ...devices.map((device) => ({
-            value: device.id,
-            label: device.hostname || device.name || device.v4 || device.id,
-            description: [
-              device.v4,
-              device.online ? copy.online : copy.offline,
-              device.registeredServerId ? copy.registered : "",
-            ]
-              .filter(Boolean)
-              .join(" · "),
-            icon: onlineDot(device.online),
-          })),
+          ...devices.map((device) =>
+            device.isController
+              ? {
+                  // The machine Openship runs on. Shown so nobody wonders where it
+                  // went; deploying to it uses the local connection, not SSH.
+                  value: device.id,
+                  label: device.hostname || device.name || device.v4 || device.id,
+                  description: [device.v4, copy.current].filter(Boolean).join(" · "),
+                  icon: onlineDot(device.online),
+                  disabled: true,
+                  badge: copy.currentChip,
+                }
+              : {
+                  value: device.id,
+                  label: device.hostname || device.name || device.v4 || device.id,
+                  description: [
+                    device.v4,
+                    device.online ? copy.online : copy.offline,
+                    device.registeredServerId ? copy.registered : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                  icon: onlineDot(device.online),
+                },
+          ),
         ]}
       />
       {known && (
@@ -273,6 +286,9 @@ export function TailscaleDevicePicker({
             <p className="text-xs text-warning">{copy.blocksIncomingNote}</p>
           )}
           {detailLoading && !detail && <SkeletonBlock className="h-3 w-3/4" />}
+          {known.isController && (
+            <p className="text-xs text-muted-foreground">{copy.currentNote}</p>
+          )}
           {known.sshEnabled === true && (
             <p className="text-xs text-muted-foreground">{copy.sshEnabledNote}</p>
           )}

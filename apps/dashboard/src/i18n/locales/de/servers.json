@@ -1242,6 +1242,9 @@
   },
   "tailscale": {
     "machine": "Maschine",
+    "current": "Diese Maschine",
+    "currentChip": "Aktuell",
+    "currentNote": "Auf dieser Maschine läuft Openship selbst — Deployments nutzen die lokale Verbindung, daher kann sie nicht als Deploy-Ziel hinzugefügt werden.",
     "manual": "Adresse manuell eingeben",
     "online": "Online",
     "offline": "Offline",
