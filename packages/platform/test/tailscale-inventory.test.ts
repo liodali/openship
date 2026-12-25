@@ -10,8 +10,13 @@ const h = vi.hoisted(() => ({
   server: { listByOrganization: vi.fn() },
   listTailnetDevices: vi.fn(),
   getTailnetDevice: vi.fn(),
+  hostExec: vi.fn(),
   cloudMode: false,
   secrets: {} as Record<string, string>,
+}));
+vi.mock("@repo/adapters", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@repo/adapters")>()),
+  createHostExecutor: () => ({ exec: h.hostExec }),
 }));
 vi.mock("@repo/db", () => ({ repos: { credential: h.credential, server: h.server } }));
 vi.mock("../src/engine/config", () => ({
@@ -86,6 +91,15 @@ beforeEach(() => {
   h.credential.recordVerification.mockResolvedValue(undefined);
   h.credential.markInvalid.mockResolvedValue(undefined);
   h.server.listByOrganization.mockResolvedValue([]);
+  // The host channel answers with the controller's own Tailscale state.
+  h.hostExec.mockResolvedValue(
+    JSON.stringify({
+      Self: {
+        DNSName: "contabo.tail2a4edd.ts.net.",
+        TailscaleIPs: ["100.123.76.106", "fd7a:115c:a1e0::9"],
+      },
+    }),
+  );
 });
 
 describe("tailscaleInventory", () => {
@@ -129,6 +143,8 @@ describe("tailscaleInventory", () => {
       ["n1", "ovh-ai", undefined],
       ["n2", "zed", "srv-zed"],
     ]);
+    // The host channel was asked for the controller's identity exactly once.
+    expect(h.hostExec).toHaveBeenCalledTimes(1);
     // Only public device facts leave the operation — never the credential's secrets.
     expect(JSON.stringify(inventory)).not.toMatch(/tskey|clientSecret|secretsEnc/);
   });
@@ -179,6 +195,43 @@ describe("tailscaleInventory", () => {
     expect(failure.code).toBe("TAILSCALE_API_ERROR");
     expect(h.credential.markInvalid).not.toHaveBeenCalled();
     expect(h.credential.recordVerification).not.toHaveBeenCalled();
+  });
+
+  it("marks the machine the controller itself runs on as current, not as a target", async () => {
+    h.credential.listByOrg.mockResolvedValue([credential()]);
+    h.listTailnetDevices.mockResolvedValue([
+      device({
+        id: "n1",
+        hostname: "contabo",
+        name: "contabo.example.ts.net",
+        v4: "100.123.76.106",
+        addresses: ["100.123.76.106"],
+      }),
+      device({
+        id: "n2",
+        hostname: "zed",
+        name: "zed.example.ts.net",
+        v4: "100.64.1.2",
+        addresses: ["100.64.1.2"],
+      }),
+    ]);
+    const inventory = await tailscaleInventory(ctx);
+    if (!inventory.connected) throw new Error("unreachable");
+    expect(inventory.devices.find((d) => d.id === "n1")?.isController).toBe(true);
+    expect(inventory.devices.find((d) => d.id === "n2")?.isController).toBeUndefined();
+    // Remembered: a second read does not re-ask the host channel.
+    h.hostExec.mockClear();
+    await tailscaleInventory(ctx);
+    expect(h.hostExec).not.toHaveBeenCalled();
+  });
+
+  it("marks nothing when the host's Tailscale state cannot be read", async () => {
+    h.credential.listByOrg.mockResolvedValue([credential()]);
+    h.hostExec.mockRejectedValue(new Error("channel down"));
+    h.listTailnetDevices.mockResolvedValue([device()]);
+    const inventory = await tailscaleInventory(ctx);
+    if (!inventory.connected) throw new Error("unreachable");
+    expect(inventory.devices.every((d) => d.isController === undefined)).toBe(true);
   });
 
   it("refuses a credential whose secret did not survive, without dialing Tailscale", async () => {

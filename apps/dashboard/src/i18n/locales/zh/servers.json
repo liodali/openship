@@ -1242,6 +1242,9 @@
   },
   "tailscale": {
     "machine": "机器",
+    "current": "这台机器",
+    "currentChip": "当前",
+    "currentNote": "这台机器运行着 Openship 本身，部署使用本地通道，因此无法添加为部署目标。",
     "manual": "手动输入地址",
     "online": "在线",
     "offline": "离线",

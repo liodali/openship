@@ -1242,6 +1242,9 @@
   },
   "tailscale": {
     "machine": "Machine",
+    "current": "Cette machine",
+    "currentChip": "Actuel",
+    "currentNote": "Openship s'exécute sur cette machine ; les déploiements utilisent le canal local, elle ne peut donc pas être ajoutée comme cible de déploiement.",
     "manual": "Saisir l'adresse manuellement",
     "online": "En ligne",
     "offline": "Hors ligne",

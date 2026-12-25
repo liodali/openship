@@ -222,3 +222,49 @@ it("reports what the tailnet confirms, and nothing for a typed address", async (
   );
   expect(typed).toHaveBeenLastCalledWith(null);
 });
+
+it("shows the controller itself as current and not selectable", async () => {
+  h.list.mockResolvedValue(
+    connected([
+      machine({ id: "n1", hostname: "ovh-ai" }),
+      machine({
+        id: "nc",
+        hostname: "contabo",
+        name: "contabo.example.ts.net",
+        v4: "100.123.76.106",
+        addresses: ["100.123.76.106"],
+        isController: true,
+      }),
+    ]),
+  );
+  const onChange = await render();
+  await openMachines();
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((node) =>
+    node.textContent?.includes("contabo"),
+  );
+  expect(option?.getAttribute("aria-disabled")).toBe("true");
+  expect(option?.textContent).toContain("Current");
+  expect(option?.textContent).toContain("This machine");
+  await act(async () => option!.click());
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it("hands the form what it knows about the controller machine too", async () => {
+  h.list.mockResolvedValue(
+    connected([
+      machine({
+        id: "nc",
+        hostname: "contabo",
+        name: "contabo.example.ts.net",
+        v4: "100.123.76.106",
+        addresses: ["100.123.76.106"],
+        isController: true,
+      }),
+    ]),
+  );
+  const onDevice = vi.fn();
+  await render({ host: "contabo.example.ts.net", onDevice });
+  expect(onDevice).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: "nc", isController: true }),
+  );
+});
