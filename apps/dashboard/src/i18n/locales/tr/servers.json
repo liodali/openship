@@ -411,6 +411,8 @@
     "passwordPlaceholderEnter": "Sunucu şifresini girin",
     "agentInfoBefore": "Bu makinenin SSH agent'ını kullanarak bağlanır — VS Code'da olduğu gibi parola veya anahtar girmeniz gerekmez. OpenShip'i çalıştıran ana makinenin bu sunucuya zaten erişebiliyor olması gerekir (bir anahtar ",
     "agentInfoAfter": "'a yüklenmiş olmalıdır).",
+    "tailscaleSsh": "Tailscale SSH",
+    "tailscaleSshNote": "SSH anahtarı veya parola gerekmez: tailnet kimliğiniz sizi 22. portta oturum açar. Kimin bağlanabileceğine tailnet'inizin SSH politikası karar verir.",
     "keyPath": "Anahtar Yolu",
     "passphrase": "Parola (Passphrase)",
     "optional": "(isteğe bağlı)",
@@ -485,6 +487,7 @@
     "user": "Kullanıcı",
     "auth": "Kimlik Doğrulama",
     "authSshKey": "SSH Anahtarı",
+    "authTailscale": "Tailscale SSH",
     "authPassword": "Şifre",
     "cancel": "İptal",
     "remove": "Kaldır",
@@ -1246,7 +1249,7 @@
     "registeredNote": "Bu makine zaten bir sunucu olarak bağlı. Yeniden eklemek ikinci bir sunucu kaydı oluşturur.",
     "offlineNote": "Bu makine çevrimdışı. Bağlantıyı test etmeden önce makinede Tailscale'in çalıştığından emin olun.",
     "blocksIncomingNote": "Bu makine gelen Tailscale bağlantılarını engelliyor. Önce Tailscale ayarlarında izin verin.",
-    "sshEnabledNote": "Bu makinede Tailscale SSH etkin ve 22. portta yanıt veriyor. Normal SSH sunucusunun portunu kullanın, aksi halde bağlantı testi başarısız olur.",
+    "sshEnabledNote": "Bu makinede Tailscale SSH etkin; anahtar veya parola olmadan tailnet kimliğinizle oturum açabilirsiniz.",
     "connectTitle": "Tailscale hesabınızı bağlayın",
     "connectBody": "Adresini yazmak yerine tailnet'inizden bir makine seçin. Openship yalnızca cihazları listeler ve tailnet'inizi asla değiştirmez.",
     "connectAction": "Tailscale hesabı bağla",
@@ -1254,7 +1257,8 @@
     "orManual": "Tailnet adresini yukarıya da girebilirsiniz.",
     "loadFailed": "Tailnet'inizdeki makineler yüklenemedi.",
     "retry": "Yeniden dene",
-    "empty": "Bu tailnet'te henüz makine yok."
+    "empty": "Bu tailnet'te henüz makine yok.",
+    "sshDisabledNote": "Bu makinede Tailscale SSH etkin değil. SSH anahtarını veya parolasını kullanın."
   },
   "acquire": {
     "connected": {

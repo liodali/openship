@@ -399,6 +399,8 @@
     "passwordPlaceholderEnter": "输入服务器密码",
     "agentInfoBefore": "使用本机的 SSH agent 进行连接——类似 VSCode，无需密码或密钥。运行 OpenShip 的主机必须已经能够访问该服务器（其 ",
     "agentInfoAfter": " 中已加载对应密钥）。",
+    "tailscaleSsh": "Tailscale SSH",
+    "tailscaleSshNote": "无需 SSH 密钥或密码：由你的 tailnet 身份登录，端口为 22。谁可以连接由你 tailnet 的 SSH 策略决定。",
     "keyPath": "密钥路径",
     "passphrase": "口令",
     "optional": "（可选）",
@@ -471,6 +473,7 @@
     "user": "用户",
     "auth": "验证",
     "authSshKey": "SSH 密钥",
+    "authTailscale": "Tailscale SSH",
     "authPassword": "密码",
     "cancel": "取消",
     "remove": "移除",
@@ -1246,7 +1249,7 @@
     "registeredNote": "这台机器已作为服务器连接。再次添加会创建第二条服务器记录。",
     "offlineNote": "这台机器处于离线状态。测试连接前，请确认其上正在运行 Tailscale。",
     "blocksIncomingNote": "这台机器阻止入站 Tailscale 连接。请先在其 Tailscale 设置中允许。",
-    "sshEnabledNote": "这台机器已启用 Tailscale SSH，它会响应端口 22。请使用其常规 SSH 服务器的端口，否则连接测试会失败。",
+    "sshEnabledNote": "这台机器已启用 Tailscale SSH，你可以直接用 tailnet 身份登录，无需密钥或密码。",
     "connectTitle": "连接你的 Tailscale 账户",
     "connectBody": "从你的 tailnet 中选择一台机器，而无需输入地址。Openship 只列出设备，绝不会更改你的 tailnet。",
     "connectAction": "连接 Tailscale 账户",
@@ -1254,7 +1257,8 @@
     "orManual": "你也可以在上方输入 tailnet 地址。",
     "loadFailed": "无法加载你 tailnet 中的机器。",
     "retry": "重试",
-    "empty": "这个 tailnet 中还没有机器。"
+    "empty": "这个 tailnet 中还没有机器。",
+    "sshDisabledNote": "这台机器未启用 Tailscale SSH。请使用它的 SSH 密钥或密码。"
   },
   "acquire": {
     "connected": {

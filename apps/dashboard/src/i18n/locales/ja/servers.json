@@ -399,6 +399,8 @@
     "passwordPlaceholderEnter": "サーバーのパスワードを入力",
     "agentInfoBefore": "このマシンの SSH エージェントを使って接続します。VSCode のように、パスワードやキーは不要です。OpenShip を実行しているホストが、すでにこのサーバーへアクセスできる状態(キーが次に読み込まれている状態)である必要があります: ",
     "agentInfoAfter": "。",
+    "tailscaleSsh": "Tailscale SSH",
+    "tailscaleSshNote": "SSH キーもパスワードも不要です。tailnet の ID でポート 22 にサインインします。誰が接続できるかは tailnet の SSH ポリシーが決めます。",
     "keyPath": "キーのパス",
     "passphrase": "パスフレーズ",
     "optional": "(任意)",
@@ -471,6 +473,7 @@
     "user": "ユーザー",
     "auth": "認証",
     "authSshKey": "SSH キー",
+    "authTailscale": "Tailscale SSH",
     "authPassword": "パスワード",
     "cancel": "キャンセル",
     "remove": "削除",
@@ -1246,7 +1249,7 @@
     "registeredNote": "このマシンはすでにサーバーとして接続されています。再度追加すると 2 つ目のサーバー登録が作成されます。",
     "offlineNote": "このマシンはオフラインです。接続をテストする前に、Tailscale が動作していることを確認してください。",
     "blocksIncomingNote": "このマシンは着信 Tailscale 接続をブロックしています。先に Tailscale の設定で許可してください。",
-    "sshEnabledNote": "このマシンでは Tailscale SSH が有効で、ポート 22 で応答します。通常の SSH サーバーのポートを使用しないと、接続テストは失敗します。",
+    "sshEnabledNote": "このマシンでは Tailscale SSH が有効です。キーやパスワードなしで、tailnet の ID でサインインできます。",
     "connectTitle": "Tailscale アカウントを接続",
     "connectBody": "アドレスを入力する代わりに、tailnet 内のマシンを選択します。Openship はデバイスの一覧を取得するだけで、tailnet を変更することはありません。",
     "connectAction": "Tailscale アカウントを接続",
@@ -1254,7 +1257,8 @@
     "orManual": "上に tailnet アドレスを入力することもできます。",
     "loadFailed": "tailnet 内のマシンを読み込めませんでした。",
     "retry": "再試行",
-    "empty": "この tailnet にはまだマシンがありません。"
+    "empty": "この tailnet にはまだマシンがありません。",
+    "sshDisabledNote": "このマシンでは Tailscale SSH が無効です。SSH キーまたはパスワードを使用してください。"
   },
   "acquire": {
     "connected": {

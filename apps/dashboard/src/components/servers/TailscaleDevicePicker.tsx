@@ -42,6 +42,7 @@ export function TailscaleDevicePicker({
   disabled,
   onBusyChange,
   onChange,
+  onDevice,
 }: {
   /** The address currently in the form; selects its machine when it matches one. */
   host: string;
@@ -49,11 +50,14 @@ export function TailscaleDevicePicker({
   /** The embedded account form owns submission while it is open. */
   onBusyChange?: (busy: boolean) => void;
   onChange: (host: string) => void;
+  /** What the tailnet account knows about the machine the form points at (null
+   *  for none): whether it has Tailscale SSH decides whether the form can offer
+   *  sign-in by tailnet identity. */
+  onDevice?: (device: TailscaleDevice | null) => void;
 }) {
   const { t } = useI18n();
   const copy = t.servers.tailscale;
   const id = useId();
-  const alive = useRef(true);
   const [attempt, setAttempt] = useState(0);
   const [inventory, setInventory] = useState<TailscaleInventory | null>(null);
   const [failed, setFailed] = useState(false);
@@ -62,13 +66,6 @@ export function TailscaleDevicePicker({
   const [connecting, setConnecting] = useState(false);
   const [detail, setDetail] = useState<TailscaleDevice | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
 
   useEffect(() => {
     let current = true;
@@ -126,6 +123,13 @@ export function TailscaleDevicePicker({
     [row.name, row.v4 ?? ""].some((address) => sameHost(address, host)),
   );
   const known = detail ?? selected;
+  // Report the machine's facts upward. The callback lives in a ref so this runs
+  // when the MACHINE changes, not on every parent render.
+  const onDeviceRef = useRef(onDevice);
+  onDeviceRef.current = onDevice;
+  useEffect(() => {
+    onDeviceRef.current?.(known ?? null);
+  }, [known]);
   const onlineDot = (online: boolean) => (
     <span
       className={`inline-block size-2 rounded-full shrink-0 ${online ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
@@ -270,7 +274,10 @@ export function TailscaleDevicePicker({
           )}
           {detailLoading && !detail && <SkeletonBlock className="h-3 w-3/4" />}
           {known.sshEnabled === true && (
-            <p className="text-xs text-warning">{copy.sshEnabledNote}</p>
+            <p className="text-xs text-muted-foreground">{copy.sshEnabledNote}</p>
+          )}
+          {known.sshEnabled === false && (
+            <p className="text-xs text-muted-foreground">{copy.sshDisabledNote}</p>
           )}
         </div>
       )}

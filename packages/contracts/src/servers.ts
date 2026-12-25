@@ -76,6 +76,8 @@ const connectionFields = {
       Type.Literal("password"),
       Type.Literal("key"),
       Type.Literal("agent"),
+      /** Tailscale SSH: no credential; the tailnet's SSH policy decides. */
+      Type.Literal("tailscale"),
       Type.Literal(""),
       Type.Null(),
     ]),

@@ -462,6 +462,8 @@
     "passwordPlaceholderEnter": "Введите пароль сервера",
     "agentInfoBefore": "Подключение через SSH-агент этой машины — как в VSCode, без ввода пароля или ключа. Хост, на котором работает OpenShip, уже должен иметь доступ к этому серверу (ключ загружен в его ",
     "agentInfoAfter": ").",
+    "tailscaleSsh": "Tailscale SSH",
+    "tailscaleSshNote": "Без SSH-ключа и пароля: вход выполняется по идентичности вашей tailnet, через порт 22. Кто может подключаться, решает SSH-политика tailnet.",
     "keyModePaste": "Вставить / Загрузить",
     "keyModePath": "Путь на хосте",
     "keyPath": "Путь к ключу",
@@ -536,6 +538,7 @@
     "user": "Пользователь",
     "auth": "Аутентификация",
     "authSshKey": "SSH-ключ",
+    "authTailscale": "Tailscale SSH",
     "authPassword": "Пароль",
     "cancel": "Отмена",
     "remove": "Удалить",
@@ -1259,7 +1262,7 @@
     "registeredNote": "Эта машина уже подключена как сервер. Повторное добавление создаст вторую запись сервера.",
     "offlineNote": "Эта машина не в сети. Перед проверкой соединения убедитесь, что на ней запущен Tailscale.",
     "blocksIncomingNote": "Эта машина блокирует входящие соединения Tailscale. Сначала разрешите их в её настройках Tailscale.",
-    "sshEnabledNote": "На этой машине включён Tailscale SSH, он отвечает на порту 22. Укажите порт обычного SSH-сервера, иначе проверка соединения не пройдёт.",
+    "sshEnabledNote": "На этой машине включён Tailscale SSH, поэтому можно входить по идентичности tailnet — без ключа и пароля.",
     "connectTitle": "Подключить аккаунт Tailscale",
     "connectBody": "Выберите машину из своей tailnet вместо ввода адреса. Openship только выводит список устройств и никогда не меняет вашу tailnet.",
     "connectAction": "Подключить аккаунт Tailscale",
@@ -1267,7 +1270,8 @@
     "orManual": "Также можно ввести tailnet-адрес выше.",
     "loadFailed": "Не удалось загрузить машины вашей tailnet.",
     "retry": "Повторить",
-    "empty": "В этой tailnet пока нет машин."
+    "empty": "В этой tailnet пока нет машин.",
+    "sshDisabledNote": "На этой машине Tailscale SSH не включён. Используйте её SSH-ключ или пароль."
   },
   "managedControls": {
     "retry": "Обновить статус",

@@ -412,6 +412,8 @@
     "passwordPlaceholderEnter": "أدخل كلمة مرور الخادم",
     "agentInfoBefore": "يتصل باستخدام وكيل SSH لهذا الجهاز — مثل VSCode، دون الحاجة إلى كلمة مرور أو مفتاح. يجب أن يمتلك المضيف الذي يشغّل OpenShip وصولًا مسبقًا إلى هذا الخادم (مفتاح محمّل في ",
     "agentInfoAfter": ").",
+    "tailscaleSsh": "Tailscale SSH",
+    "tailscaleSshNote": "بلا مفتاح SSH أو كلمة مرور: هوية tailnet تسجّل دخولك، على المنفذ 22. سياسة SSH في tailnet تحدّد من يمكنه الاتصال.",
     "keyPath": "مسار المفتاح",
     "passphrase": "عبارة المرور",
     "optional": "(اختياري)",
@@ -484,6 +486,7 @@
     "user": "المستخدم",
     "auth": "المصادقة",
     "authSshKey": "مفتاح SSH",
+    "authTailscale": "Tailscale SSH",
     "authPassword": "كلمة المرور",
     "cancel": "إلغاء",
     "remove": "إزالة",
@@ -1259,7 +1262,7 @@
     "registeredNote": "هذا الجهاز متصل بالفعل كخادم. إضافته مرة أخرى تنشئ سجل خادم ثانيًا.",
     "offlineNote": "هذا الجهاز غير متصل. تأكد من تشغيل Tailscale عليه قبل اختبار الاتصال.",
     "blocksIncomingNote": "يعيق هذا الجهاز اتصالات Tailscale الواردة. اسمح بها أولًا من إعدادات Tailscale الخاصة به.",
-    "sshEnabledNote": "Tailscale SSH مفعّل على هذا الجهاز ويستجيب على المنفذ 22. استخدم منفذ خادم SSH العادي الخاص به، وإلا سيفشل اختبار الاتصال.",
+    "sshEnabledNote": "Tailscale SSH مفعّل على هذا الجهاز، لذا يمكنك تسجيل الدخول بهوية tailnet دون مفتاح أو كلمة مرور.",
     "connectTitle": "اربط حسابك في Tailscale",
     "connectBody": "اختر جهازًا من tailnet بدلًا من كتابة عنوانه. يكتفي Openship بسرد الأجهزة ولا يغيّر tailnet أبدًا.",
     "connectAction": "ربط حساب Tailscale",
@@ -1267,7 +1270,8 @@
     "orManual": "يمكنك أيضًا إدخال عنوان tailnet أعلاه.",
     "loadFailed": "تعذّر تحميل الأجهزة في tailnet.",
     "retry": "إعادة المحاولة",
-    "empty": "لا توجد أجهزة في هذا الـ tailnet بعد."
+    "empty": "لا توجد أجهزة في هذا الـ tailnet بعد.",
+    "sshDisabledNote": "Tailscale SSH غير مفعّل على هذا الجهاز. استخدم مفتاح SSH أو كلمة مروره."
   },
   "managedControls": {
     "retry": "تحديث الحالة",
