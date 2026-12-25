@@ -6,12 +6,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getApiErrorMessage, systemApi } from "@/lib/api";
 import { getActiveOrganizationId, getApiRequestScopeVersion } from "@/lib/api/client";
 import type { ServerInfo, SshProbeInput } from "@/lib/api/system";
+import type { SshConnectionNetwork } from "@repo/core";
 import { useToast } from "@/context/ToastContext";
 import { useI18n } from "@/components/i18n-provider";
 import { usePlatform } from "@/context/PlatformContext";
 import { useManagementPlanPrompt } from "@/components/billing/useManagementPlanPrompt";
 import { useResourceScope } from "@/hooks/use-scoped-resource";
 import { SshTransportField } from "./ssh-transport-field";
+import { ConnectionNetworkField } from "./connection-network-field";
 import { Input, inputVariants } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { dockerMigrationApi } from "@/lib/api/server-migration";
@@ -111,6 +113,7 @@ function ConnectedServerForm({
   const [serverName, setServerName] = useState(server?.name ?? defaults?.name ?? "");
   const [sshHost, setSshHost] = useState(server?.sshHost ?? defaults?.sshHost ?? "");
   const [sshTransport, setSshTransport] = useState<"direct" | "cloudflare">(server?.sshTransport ?? "direct");
+  const [connectionNetwork, setConnectionNetwork] = useState<SshConnectionNetwork>(server?.connectionNetwork ?? "default");
   const [sshPort, setSshPort] = useState(String(server?.sshPort ?? 22));
   const [sshUser, setSshUser] = useState(server?.sshUser ?? defaults?.sshUser ?? (defaults ? "" : "root"));
   const [sshAuthMethod, setSshAuthMethod] = useState<"password" | "key" | "agent">(
@@ -258,6 +261,7 @@ function ConnectedServerForm({
         sshUser: trimmedUser,
         sshAuthMethod,
         sshTransport,
+        connectionNetwork: sshTransport === "direct" ? connectionNetwork : "default",
         sshJumpHost: trimmedJumpHost || null,
         sshArgs: trimmedExtraArgs || null,
       };
@@ -336,6 +340,7 @@ function ConnectedServerForm({
         sshUser: sshUser.trim() || "root",
         sshAuthMethod,
         sshTransport,
+        connectionNetwork: sshTransport === "direct" ? connectionNetwork : "default",
       };
       if (sshAuthMethod === "password" && sshPassword) {
         payload.sshPassword = sshPassword;
@@ -481,8 +486,18 @@ function ConnectedServerForm({
         {!restrictedConnection && <SshTransportField value={sshTransport} disabled={saving || testing} onChange={(value) => {
           setSshTransport(value);
           if (value === "cloudflare") setJumpHost("");
+          // A tailnet preference has no meaning under Cloudflare Access — clear
+          // it so the save can't pair transports the API refuses.
+          if (value !== "direct") setConnectionNetwork("default");
           setTestResult(null);
         }} />}
+
+        {!restrictedConnection && sshTransport === "direct" && (
+          <ConnectionNetworkField value={connectionNetwork} disabled={saving || testing} onChange={(value) => {
+            setConnectionNetwork(value);
+            setTestResult(null);
+          }} />
+        )}
 
         <div className={`grid grid-cols-1 gap-3 ${sshTransport === "direct" ? "sm:grid-cols-[1fr_120px]" : ""}`}>
           <div>
@@ -491,7 +506,11 @@ function ConnectedServerForm({
               type="text"
               value={sshHost}
               onChange={(e) => setSshHost(e.target.value)}
-              placeholder={sshTransport === "cloudflare" ? "ssh.example.com" : "123.45.67.89"}
+              placeholder={sshTransport === "cloudflare"
+                ? "ssh.example.com"
+                : sshTransport === "direct" && connectionNetwork === "tailscale"
+                  ? "100.100.x.x or host.tailnet.ts.net"
+                  : "123.45.67.89"}
               spellCheck={false}
               autoComplete="off"
               className={INPUT}

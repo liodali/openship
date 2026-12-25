@@ -7,7 +7,7 @@ import {
   type InfrastructureProviderId,
 } from "@repo/core";
 import { useI18n } from "@/components/i18n-provider";
-import { InfrastructureProviderLogo } from "./InfrastructureProviderLogo";
+import { InfrastructureProviderLogo, hasInfrastructureLogo } from "./InfrastructureProviderLogo";
 import { sshServerProviders, sshServerSetupHref } from "./ssh-server-providers";
 
 const fromServers = new URLSearchParams({ from: "servers" });
@@ -35,7 +35,7 @@ const tile =
 export function ServerProviderShortcuts({
   selectedSshProvider,
 }: {
-  selectedSshProvider?: InfrastructureProviderId;
+  selectedSshProvider?: string;
 }) {
   const { t } = useI18n();
   return (
@@ -54,7 +54,7 @@ export function ServerProviderShortcuts({
             aria-current={id === selectedSshProvider ? "page" : undefined}
             className={`${tile} aria-[current=page]:bg-muted aria-[current=page]:text-foreground`}
           >
-            <InfrastructureProviderLogo providerId={id} large />
+            <InfrastructureProviderLogo providerId={hasInfrastructureLogo(id) ? id : "custom"} large />
             <span>{label}</span>
           </Link>
         ))}

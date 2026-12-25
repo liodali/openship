@@ -1248,6 +1248,12 @@
     "help": "استخدم اسم مضيف Cloudflare Access وبيانات SSH لخادمك. أكمل تسجيل الدخول إلى Cloudflare على الجهاز الذي يشغّل OpenShip. يتضمن تطبيق Windows العميل المطلوب؛ وتحتاج التثبيتات الأخرى إلى cloudflared.",
     "openAccess": "فتح Cloudflare Access"
   },
+  "connectionNetwork": {
+    "label": "الشبكة",
+    "default": "شبكة مباشرة",
+    "tailscale": "Tailscale",
+    "help": "الوصول إلى الخادم عبر Tailscale: أدخل عنوان tailnet الخاص به (100.64.0.0/10 أو اسم MagicDNS) مع بيانات اعتماد SSH العادية. يجب أن يكون مضيف وحدة التحكم منضمًا إلى tailnet. لا يُستخدم SSH الأصلي لـ Tailscale على المنفذ 22."
+  },
   "managedControls": {
     "retry": "تحديث الحالة",
     "unavailable": "غير متاح",

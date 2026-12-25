@@ -66,6 +66,7 @@ interface ConnOpts {
   jumpHost?: string;
   sshArgs?: string;
   sshTransport?: SshServerInput["sshTransport"];
+  connectionNetwork?: SshServerInput["connectionNetwork"];
 }
 
 /** Map CLI connection flags to the API's ssh* request body. */
@@ -85,6 +86,7 @@ function connBody(o: ConnOpts): SshServerInput {
     sshJumpHost: o.jumpHost,
     sshArgs: o.sshArgs,
     sshTransport: o.sshTransport,
+    connectionNetwork: o.connectionNetwork,
   };
 }
 
@@ -192,6 +194,7 @@ server
   .option("--key-passphrase <passphrase>", "Private key passphrase")
   .option("--jump-host <host>", "SSH jump / bastion host")
   .option("--ssh-transport <transport>", "SSH transport (direct|cloudflare)")
+  .addOption(new Option("--connection-network <network>", "Network layer for the SSH dial (default|tailscale — a tailnet IP or MagicDNS host)").env("OPENSHIP_CONNECTION_NETWORK"))
   .option("--ssh-args <args>", "SSH connection tuning arguments")
   .action(
     guard(async (o: ConnOpts) => {
@@ -232,6 +235,7 @@ server
   .option("--key-passphrase <passphrase>", "Private key passphrase")
   .option("--jump-host <host>", "SSH jump / bastion host")
   .option("--ssh-transport <transport>", "SSH transport (direct|cloudflare)")
+  .addOption(new Option("--connection-network <network>", "Network layer for the SSH dial (default|tailscale — a tailnet IP or MagicDNS host)").env("OPENSHIP_CONNECTION_NETWORK"))
   .option("--ssh-args <args>", "SSH connection tuning arguments")
   .action(
     guard(async (o: ConnOpts) => {
