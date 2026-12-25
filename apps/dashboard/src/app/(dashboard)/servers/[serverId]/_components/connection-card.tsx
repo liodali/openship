@@ -71,7 +71,13 @@ export function ServerConnectionCard({ server }: { server: ConnectionServer }) {
 
         <Row icon={<UiIcon name="key" className="size-4 text-muted-foreground" />} label={d.auth}>
           <span className="text-sm font-medium text-foreground">
-            {server.sshAuthMethod === "agent" ? t.servers.form.agent : server.sshAuthMethod === "key" ? d.authSshKey : d.authPassword}
+            {server.sshAuthMethod === "tailscale"
+                ? d.authTailscale
+                : server.sshAuthMethod === "agent"
+                  ? t.servers.form.agent
+                  : server.sshAuthMethod === "key"
+                    ? d.authSshKey
+                    : d.authPassword}
           </span>
         </Row>
         {isCloudflare && <Row icon={<UiIcon name="cloud" className="size-4 text-warning" />} label={t.servers.sshTransport.label}>

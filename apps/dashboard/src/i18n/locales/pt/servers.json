@@ -399,6 +399,8 @@
     "passwordPlaceholderEnter": "Digite a senha do servidor",
     "agentInfoBefore": "Conecta-se usando o SSH agent desta máquina — como o VSCode, sem necessidade de senha ou chave. O host que executa o OpenShip já deve ter acesso a este servidor (uma chave carregada no seu ",
     "agentInfoAfter": ").",
+    "tailscaleSsh": "Tailscale SSH",
+    "tailscaleSshNote": "Sem chave ou senha SSH: sua identidade da tailnet faz login, na porta 22. A política SSH da sua tailnet decide quem pode se conectar.",
     "keyPath": "Caminho da Chave",
     "passphrase": "Passphrase",
     "optional": "(opcional)",
@@ -471,6 +473,7 @@
     "user": "Usuário",
     "auth": "Autenticação",
     "authSshKey": "Chave SSH",
+    "authTailscale": "Tailscale SSH",
     "authPassword": "Senha",
     "cancel": "Cancelar",
     "remove": "Remover",
@@ -1246,7 +1249,7 @@
     "registeredNote": "Esta máquina já está conectada como um servidor. Adicioná-la novamente cria um segundo registro de servidor.",
     "offlineNote": "Esta máquina está offline. Verifique se o Tailscale está em execução nela antes de testar a conexão.",
     "blocksIncomingNote": "Esta máquina bloqueia conexões Tailscale de entrada. Permita-as primeiro nas configurações de Tailscale dela.",
-    "sshEnabledNote": "O Tailscale SSH está ativado nesta máquina e responde na porta 22. Use a porta do servidor SSH normal dela, ou o teste de conexão falhará.",
+    "sshEnabledNote": "O Tailscale SSH está ativado nesta máquina, então você pode entrar com sua identidade da tailnet, sem chave nem senha.",
     "connectTitle": "Conectar sua conta do Tailscale",
     "connectBody": "Escolha uma máquina da sua tailnet em vez de digitar o endereço. O Openship apenas lista dispositivos e nunca altera sua tailnet.",
     "connectAction": "Conectar conta do Tailscale",
@@ -1254,7 +1257,8 @@
     "orManual": "Você também pode informar o endereço tailnet acima.",
     "loadFailed": "Não foi possível carregar as máquinas da sua tailnet.",
     "retry": "Tentar novamente",
-    "empty": "Esta tailnet ainda não tem máquinas."
+    "empty": "Esta tailnet ainda não tem máquinas.",
+    "sshDisabledNote": "O Tailscale SSH não está ativado nesta máquina. Use a chave ou a senha SSH dela."
   },
   "acquire": {
     "connected": {

@@ -193,3 +193,32 @@ it("says so when the tailnet has no machines", async () => {
   expect(host.textContent).toContain("This tailnet has no machines yet.");
   expect(host.textContent).toContain("enter the tailnet address");
 });
+
+it("says so when the machine has Tailscale SSH switched off, and reports that upward", async () => {
+  h.list.mockResolvedValue(connected([machine()]));
+  h.detail.mockResolvedValue({ data: machine({ sshEnabled: false }) });
+  const onDevice = vi.fn();
+  await render({ host: "ovh-ai.example.ts.net", onDevice });
+  expect(host.textContent).toContain("Tailscale SSH is not enabled on this machine");
+  expect(host.textContent).not.toContain("Tailscale SSH is enabled on this machine");
+  // The form hides its sign-in-by-identity option for this machine.
+  expect(onDevice).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: "n1", sshEnabled: false }),
+  );
+});
+
+it("reports what the tailnet confirms, and nothing for a typed address", async () => {
+  h.list.mockResolvedValue(connected([machine()]));
+  h.detail.mockResolvedValue({ data: machine({ sshEnabled: true }) });
+  const onDevice = vi.fn();
+  await render({ host: "ovh-ai.example.ts.net", onDevice });
+  expect(onDevice).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: "n1", sshEnabled: true }),
+  );
+  expect(host.textContent).toContain("you can sign in with your tailnet identity");
+  const typed = vi.fn();
+  await act(async () =>
+    root.render(<TailscaleDevicePicker host="100.64.9.9" onChange={vi.fn()} onDevice={typed} />),
+  );
+  expect(typed).toHaveBeenLastCalledWith(null);
+});
