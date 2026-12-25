@@ -24,6 +24,10 @@ import * as ctrl from "./tofu-state.controller";
 const r = secureRouter(new Hono(), {
   module: "tofu-state",
   basePath: "/api/tofu-state",
+  // One classification for the module: every route here is the OpenTofu `http`
+  // backend's wire protocol, spoken by the OpenTofu CLI — never a user operation.
+  mcpExcluded:
+    "OpenTofu `http` remote-state backend protocol, driven by the OpenTofu CLI over its own lock/unlock methods.",
 });
 
 r.get("/:id", { tag: "project:read", readOnly: true }, ctrl.get);

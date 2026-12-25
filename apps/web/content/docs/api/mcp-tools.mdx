@@ -5,7 +5,7 @@ description: Generated tool descriptions, API mappings, availability, and intent
 
 This catalog is generated from the route metadata used by MCP discovery. Run `tools/list` against your instance for its current input schemas and the tools available to your credential. See [MCP setup](/docs/mcp), [protocol and arguments](/docs/api/mcp), and the [cluster/scaling workflow](/docs/guides/mcp-clusters-and-scaling).
 
-The current API has **622 unique tools**. Permission tags below describe the route's initial authority; shared operations also enforce workspace, resource, source-access and instance-admin requirements. Self-hosted tools are unavailable on the hosted Cloud controller.
+The current API has **636 unique tools**. Permission tags below describe the route's initial authority; shared operations also enforce workspace, resource, source-access and instance-admin requirements. Self-hosted tools are unavailable on the hosted Cloud controller.
 
 ## Tools
 
@@ -707,6 +707,7 @@ The current API has **622 unique tools**. Permission tags below describe the rou
 | `get_system_servers_purchase_providers`<br />`GET /api/system/servers/purchase-providers` | List server providers and regions available for purchase by this organization. | `server:read` |
 | `get_system_settings`<br />`GET /api/system/settings` | Read public instance settings and setup state, with secrets masked. | `settings:read`<br />Self-hosted |
 | `get_system_settings_email`<br />`GET /api/system/settings/email` | Read instance email-delivery configuration with credentials masked. | `settings:read`<br />Self-hosted |
+| `get_system_tailscale_devices`<br />`GET /api/system/tailscale/devices` | List the machines of the organization's connected Tailscale tailnet. Read-only: pick one to connect it over SSH; nothing is enrolled or changed. | `settings:read` |
 | `patch_system_compute_clusters_by_id`<br />`PATCH /api/system/compute-clusters/:id` | Update compute-cluster membership and network using the current revision. A runtime must be removed before changing its members; this is not live worker joining or draining. | `server:admin` |
 | `patch_system_compute_clusters_by_id_storage_backup`<br />`PATCH /api/system/compute-clusters/:id/storage/backup` | Configure an existing external backup destination for shared files. Uses the current storage sequence and preserves an already configured destination so archives stay recoverable. | `server:admin` |
 | `patch_system_networks_by_id`<br />`PATCH /api/system/networks/:id` | Replace a native private network configuration using its current revision. Existing runtime dependencies block membership changes. Verify again after changing the configuration. | `server:admin` |
@@ -1266,9 +1267,15 @@ Every remaining route has an explicit boundary: browser authorization, streaming
 | `POST /api/system/settings/email/test` | Instance email setup test sends to an arbitrary recipient; use the instance administrator’s Settings workflow. |
 | `GET /api/system/setup` | Electron desktop client setup read - protected by internalAuth shared token |
 | `POST /api/system/setup` | Electron desktop client setup - protected by internalAuth shared token |
+| `GET /api/system/tailscale/devices/:id` | Single-machine detail behind the tailnet devices list, read by the server form when a machine is selected. |
 | `POST /api/system/upgrade-to-auth` | Zero-auth upgrade flow — no session cookie exists for the synthetic local user. Handler enforces authMode === 'none' before mutating. |
 | `POST /api/terminal/ticket` | Single-use browser WebSocket terminal ticket. Use the exec tool for bounded commands over MCP. |
 | `GET /api/terminal/ws/:serverId` | WebSocket upgrade - auth happens inside upgradeWebSocket factory via single-use ticket (issued by POST /ticket under terminal:write) or session-cookie fallback; HTTP middleware would block the upgrade handshake |
+| `DELETE /api/tofu-state/:id` | OpenTofu `http` remote-state backend protocol, driven by the OpenTofu CLI over its own lock/unlock methods. |
+| `GET /api/tofu-state/:id` | OpenTofu `http` remote-state backend protocol, driven by the OpenTofu CLI over its own lock/unlock methods. |
+| `POST /api/tofu-state/:id` | OpenTofu `http` remote-state backend protocol, driven by the OpenTofu CLI over its own lock/unlock methods. |
+| `POST /api/tofu-state/:id/lock` | OpenTofu `http` remote-state backend protocol, driven by the OpenTofu CLI over its own lock/unlock methods. |
+| `POST /api/tofu-state/:id/unlock` | OpenTofu `http` remote-state backend protocol, driven by the OpenTofu CLI over its own lock/unlock methods. |
 | `GET /api/tokens` | Authentication, credential issuance or MCP transport. These modules cannot become tools. |
 | `POST /api/tokens` | Authentication, credential issuance or MCP transport. These modules cannot become tools. |
 | `DELETE /api/tokens/:id` | Authentication, credential issuance or MCP transport. These modules cannot become tools. |
