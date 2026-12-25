@@ -131,6 +131,10 @@ const BRAND_LOGO: Record<
   mindwire: { src: "/app-logos/mindwire.svg", fill: true },
   // Beszel is not on simpleicons; vendor its official gradient B mark.
   beszel: { src: "/app-logos/beszel.svg" },
+  // Tailscale's mark is monochrome near-black (#242424 from simpleicons), so on
+  // the dark and dim themes it sank into the muted tile of its integration
+  // card. darkInvert flips it to near-white there; light themes keep it as-is.
+  tailscale: { slug: "tailscale", darkInvert: true },
 };
 
 // The Valkey app retains the historical "redis" template ID. Keep that alias
