@@ -17,6 +17,7 @@ interface ConnectionServer {
   sshUser?: string | null;
   sshAuthMethod?: string | null;
   sshTransport?: "direct" | "cloudflare";
+  connectionNetwork?: "default" | "tailscale";
   /** ISO country for the host IP; null for hostnames/private IPs. */
   country?: string | null;
 }
@@ -74,6 +75,11 @@ export function ServerConnectionCard({ server }: { server: ConnectionServer }) {
         {isCloudflare && <Row icon={<UiIcon name="cloud" className="size-4 text-warning" />} label={t.servers.sshTransport.label}>
           <span className="text-sm font-medium text-foreground">Cloudflare Access</span>
         </Row>}
+        {!isCloudflare && server.connectionNetwork === "tailscale" && (
+          <Row icon={<UiIcon name="network" className="size-4 text-muted-foreground" />} label={t.servers.connectionNetwork.label}>
+            <span className="text-sm font-medium text-foreground">{t.servers.connectionNetwork.tailscale}</span>
+          </Row>
+        )}
         {accessUrl && <a href={accessUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
           {t.servers.sshTransport.openAccess}
           <UiIcon name="external-link" className="size-3.5" />

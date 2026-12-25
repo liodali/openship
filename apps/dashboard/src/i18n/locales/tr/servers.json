@@ -1235,6 +1235,12 @@
     "help": "Cloudflare Access ana makine adını ve sunucunuzun SSH kimlik bilgilerini kullanın. OpenShip’i çalıştıran makinede Cloudflare oturumunu açın. Windows uygulaması gerekli istemciyi içerir; diğer kurulumlar cloudflared gerektirir.",
     "openAccess": "Cloudflare Access’i aç"
   },
+  "connectionNetwork": {
+    "label": "Ağ",
+    "default": "Doğrudan ağ",
+    "tailscale": "Tailscale",
+    "help": "Sunucuya Tailscale üzerinden ulaşır: tailnet adresini (100.64.0.0/10 veya bir MagicDNS adı) normal SSH kimlik bilgileriyle girin. Kontrolcü ana makinesi tailnet'e katılmış olmalıdır. 22. portta yerel Tailscale SSH kullanılmaz."
+  },
   "acquire": {
     "connected": {
       "label": "Sunucunu bağla",

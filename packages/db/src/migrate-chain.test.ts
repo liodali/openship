@@ -750,6 +750,9 @@ describe("migration chain applies to an existing, populated database", () => {
         mail_installer_binding: null,
         gpu_override: null,
         build_cache_budget_bytes: null,
+        // 0277 adds the management-network choice; rows migrated from a chain
+        // that predates it land on the default network.
+        connection_network: "default",
       })));
       // Repeated startup retains execution IDs and cannot detach a managed project.
       await migrate(db, { migrationsFolder: MIGRATIONS_DIR });

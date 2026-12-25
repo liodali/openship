@@ -50,9 +50,9 @@ import { decryptSecretField } from "./credential-encryption";
 import { operatorSshKeyRoots, resolveSafeSshKeyPath } from "./ssh-key-path";
 import { isLocalHostRow } from "./box-org";
 import { assertOperatorSshAccess } from "./operator-ssh-access";
-import { assertSshDestination, normalizeSshTransport, parseSshTuningArgs, safeErrorMessage } from "@repo/core";
+import { assertSshDestination, normalizeSshConnectionNetwork, normalizeSshTransport, parseSshTuningArgs, safeErrorMessage } from "@repo/core";
 import { assertNativeSshSettings } from "../native/execution-policy";
-import { resolvePinnedHost } from "./ssrf-guard";
+import { resolvePinnedHost, resolveTailnetHost } from "./ssrf-guard";
 import { AppError } from "@repo/core";
 
 // ─── Shared SSH config builder ───────────────────────────────────────────────
@@ -74,6 +74,7 @@ export interface SshSettingsInput {
   sshKeyPassphrase?: string | null;
   sshJumpHost?: string | null;
   sshTransport?: string | null;
+  connectionNetwork?: string | null;
   sshArgs?: string | null;
 }
 
@@ -98,6 +99,8 @@ export async function buildSshConfig(
   };
   const transport = normalizeSshTransport(settings.sshTransport);
   if (transport !== "direct") config.sshTransport = transport;
+  const connectionNetwork = normalizeSshConnectionNetwork(settings.connectionNetwork);
+  if (connectionNetwork !== "default") config.connectionNetwork = connectionNetwork;
 
   // Jump host / extra args are honored by the system-ssh path (agent auth).
   if (settings.sshJumpHost?.trim()) config.sshJumpHost = settings.sshJumpHost.trim();
@@ -113,6 +116,16 @@ export async function buildSshConfig(
         (!settings.sshHostKey && !options?.trustOnFirstUse)) {
       throw new AppError("Customer-owned servers require direct SSH with a password or uploaded private key", 400, "INVALID_MIGRATION_CONNECTION");
     }
+    if (connectionNetwork !== "default") {
+      // Hosted control planes have no authorized connector into an operator's
+      // tailnet; one tenant's routing must never serve another tenant. Refuse
+      // the capability rather than quietly dialing from the SaaS network.
+      throw new AppError(
+        "Tailscale connections are a self-hosted capability. Hosted servers use their provider or public address.",
+        400,
+        "TAILSCALE_CAPABILITY_UNAVAILABLE",
+      );
+    }
     config.host = (await resolvePinnedHost(settings.sshHost)).ip;
     const pinnedKey = settings.sshHostKey;
     config.hostVerifier = pinnedKey ? key => {
@@ -120,6 +133,13 @@ export async function buildSshConfig(
         return "SHA256:" + createHash("sha256").update(key).digest("base64").replace(/=+$/, "") === pinnedKey;
       return key.toString("base64") === pinnedKey;
     } : options!.trustOnFirstUse;
+  } else if (connectionNetwork === "tailscale") {
+    // Self-hosted operator-approved tailnet connection. Resolve through the
+    // dedicated tailnet policy (peer addresses only, rebind-refusing) and pin
+    // the dial IP on EVERY reconnect — the saved sshHost may be a MagicDNS
+    // name, and a second lookup must not follow it somewhere else. Host-key
+    // verification stays exactly where it was.
+    config.host = (await resolveTailnetHost(settings.sshHost)).ip;
   }
 
   if (settings.sshAuthMethod === "password" && settings.sshPassword) {
@@ -1024,10 +1044,15 @@ export class SshConnectionManager {
 
     // Apply the same destination policy as SSH on every new dial. Passing the
     // validated address (not the hostname) prevents a second DNS lookup rebinding
-    // this diagnostic to the SaaS control plane or its private network.
-    const dialHost = env.CLOUD_MODE || server.purpose === "migration_source"
-      ? (await resolvePinnedHost(host)).ip
-      : host;
+    // this diagnostic to the SaaS control plane or its private network. A
+    // tailscale row resolves through the tailnet policy for the same reason:
+    // the probe must test the route the deployment dials, not re-resolve the
+    // MagicDNS name into whatever answers this second.
+    const dialHost = server.connectionNetwork === "tailscale"
+      ? (await resolveTailnetHost(host)).ip
+      : env.CLOUD_MODE || server.purpose === "migration_source"
+        ? (await resolvePinnedHost(host)).ip
+        : host;
     const ok = await probeTcp(dialHost, port, timeoutMs);
     if (ok) this.recordSuccess(serverId);
     else this.recordFailure(serverId);

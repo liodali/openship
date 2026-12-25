@@ -847,6 +847,9 @@ export interface SshConfig {
   sshJumpHost?: string;
   /** Fixed SSH transport; executable paths and arbitrary proxy commands are never request inputs. */
   sshTransport?: "direct" | "cloudflare";
+  /** Network layer of the dial. "tailscale": host is pinned through the tailnet
+   *  resolver (100.64.0.0/10 only); SSH credentials and host-key checks unchanged. */
+  connectionNetwork?: "default" | "tailscale";
   /** Allowlisted `ssh` connection tuning arguments. Honored by the system-ssh path. */
   sshArgs?: string;
   /**

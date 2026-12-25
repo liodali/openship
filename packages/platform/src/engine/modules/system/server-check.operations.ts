@@ -211,6 +211,7 @@ async function buildEphemeralSshConfig(body: SshServerInput, scope: { organizati
       sshKeyPassphrase: body.sshKeyPassphrase as string ?? null,
       sshJumpHost: body.sshJumpHost as string ?? null,
       sshTransport: body.sshTransport,
+      connectionNetwork: body.connectionNetwork,
       sshArgs: body.sshArgs as string ?? null,
     }, { localBootstrap: scope.localBootstrap });
   } catch (err) {

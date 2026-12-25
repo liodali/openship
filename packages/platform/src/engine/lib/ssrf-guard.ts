@@ -2,4 +2,5 @@
 export {
   SsrfError, isPrivateIp, isBlockedHostname, assertPublicHostLiteral,
   assertPublicUrlLiteral, assertPublicHost, resolvePinnedHost, assertPublicUrl,
+  isTailnetIp, resolveTailnetHost,
 } from "@repo/adapters/outbound-target";

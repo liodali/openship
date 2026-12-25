@@ -1940,6 +1940,13 @@
       "when": 1798055480053,
       "tag": "0268_mail_attachment_sends",
       "breakpoints": true
+    },
+    {
+      "idx": 277,
+      "version": "7",
+      "when": 1798055481053,
+      "tag": "0277_server_connection_network",
+      "breakpoints": true
     }
   ]
 }

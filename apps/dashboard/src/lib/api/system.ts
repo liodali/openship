@@ -54,6 +54,7 @@ export interface SshProbeInput {
   sshKeyPassphrase?: string;
   sshJumpHost?: string;
   sshTransport?: "direct" | "cloudflare";
+  connectionNetwork?: "default" | "tailscale";
   sshArgs?: string;
 }
 
