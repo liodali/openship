@@ -34,7 +34,7 @@ the capabilities catalog.
 
 - OVHcloud uses the [symbol from its website](https://www.ovhcloud.com/icon.svg). DigitalOcean uses the black icon from its [RGB logo kit](https://www.digitalocean.com/press/brand).
 - Google Cloud uses its [gradient cloud icon](https://www.gstatic.com/cgc/super_cloud_gradient.png).
-- Hetzner and Scaleway use [Simple Icons 13.21.0](https://github.com/simple-icons/simple-icons/tree/13.21.0/icons), distributed under [CC0](https://github.com/simple-icons/simple-icons/blob/13.21.0/LICENSE.md).
+- Hetzner, Scaleway and Contabo use [Simple Icons 13.21.0](https://github.com/simple-icons/simple-icons/tree/13.21.0/icons), distributed under [CC0](https://github.com/simple-icons/simple-icons/blob/13.21.0/LICENSE.md). Contabo's mark is kept in its brand blue; it identifies the provider on the existing-server guide and implies no provisioning integration.
 - AWS, Azure and Cloudflare use [Devicon v2.16.0](https://github.com/devicons/devicon/tree/v2.16.0/icons), distributed under the [MIT license](https://github.com/devicons/devicon/blob/v2.16.0/LICENSE).
 
 The marks belong to their respective brands. Network profiles for Hetzner
