@@ -556,6 +556,10 @@ export interface BackupDestinationRow {
   sftpPasswordEnc: string | null;
   sftpPrivateKeyEnc: string | null;
   sftpKeyPassphraseEnc: string | null;
+  /** Server-linked only: that server signs in with Tailscale SSH. The tailnet
+   *  identity is the credential, so there is no password or key to decrypt; the
+   *  adapter dials the tailnet address on port 22 and offers none. */
+  sftpTailscaleSsh?: boolean;
 }
 
 export interface PutOpts {
