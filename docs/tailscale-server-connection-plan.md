@@ -140,10 +140,25 @@ API container the handshake reaches the auth step and the server answers
 "tailnet policy does not permit you to SSH to this node" — so everything up to
 the policy is proven.
 
-Still to validate against a permitted machine: file transfer, the Docker API
-channel, the terminal and port forwarding, which depend on what the Tailscale
-SSH server supports; the form's machine picker already reports whether a
-machine has Tailscale SSH switched on.
+Validated against a real machine once the tailnet allowed it — from inside
+the production API container to a tagged server, with no credential sent. All
+of it passed: signing in by tailnet identity; running commands as the
+requested user with passwordless sudo; exit codes and stderr; streaming bytes
+into a command; an SFTP write with a remote extract; the Docker API over the
+exec channel (`dial-stdio`, HTTP 200); an interactive shell with a PTY and a
+window resize; and direct TCP forwarding. One lesson from the run: request the
+terminal the way `SshExecutor.openShell` does — a PTY requested with a false
+window is accepted and then never answers, which reads exactly like a server
+that refuses terminals.
+
+The rule that made it work, since the first one offered did not match
+anything: the rule has to name the tags the machines really carry. A tagged
+source is identified by its tag, not by a user's membership, so
+`autogroup:member` never covers the controller — for the installation this
+was built on, `src: tag:contabo`, `dst: tag:ovh`, `users: rocky`, action
+`accept`. The tag was verified with `tailscale status --json` (each peer's
+`Tags`), not read off a column heading in `tailscale status`, which shows a
+generic marker for any tagged device.
 
 
 ## 1. Objective
