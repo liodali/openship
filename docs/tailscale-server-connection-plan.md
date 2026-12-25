@@ -102,9 +102,25 @@ a transport:
 - **Reachability proves the handshake.** The Tailscale SSH server completes TCP
   and key exchange even when it refuses the login, so a TCP probe would call a
   refused server reachable; these rows are probed with a real command.
-- **The controller's tailnet identity is an operator credential.** It sends
-  nothing, so what gets signed in is the control plane's own tailnet membership.
-  Only the organization that owns the box may use it — the same gate as the
+- **The controller's tailnet identity is an operator credential — keyed on the
+  NETWORK, not on a label.** It sends nothing, so what gets signed in is the
+  control plane's own tailnet membership. Reaching a tailnet address rides on
+  that membership already, so every Tailscale connection is the operator's to
+  allow, whatever authentication it declares. A first version keyed the gate on
+  the `tailscale` authentication label; a Tailscale connection declared as
+  "password" with any value attached walked straight past it.
+- **…and it is enforced at the dial.** `buildSshConfig` marks a connection with
+  the same predicate that admits it when saved. A connection without the mark
+  cannot end up on a tailnet address: a literal is refused, a name is resolved
+  and refused if any answer is on the tailnet, and the address that was checked
+  is the one dialed. Other private networks are deliberately untouched — an
+  organization that does not own the box keeps the access it always had.
+- **Nothing is offered only where nothing is meant.** ssh2 asks every server to
+  authenticate it with nothing before trying the configured password or key. A
+  Tailscale SSH server says yes, signing in the controller's identity without
+  ever seeing that credential. So every connection that is not an explicit
+  Tailscale SSH one presents its real credential first.
+- **Only the organization that owns the box may use it** — the same gate as the
   operator's agent and Cloudflare tunnel identity — and it is never lent to
   another organization, including through a server-backed backup.
 - **Backups follow the server.** A server that backs up to itself over SFTP
