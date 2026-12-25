@@ -61,6 +61,7 @@ function toSshConfig(opts: DockerConnectionOptions): SshConfig {
     // in the server's words, and are held to the same connection pairing.
     tailscaleSsh: opts.tailscaleSsh,
     connectionNetwork: opts.connectionNetwork,
+    tailnetAuthorized: opts.tailnetAuthorized,
   };
 }
 

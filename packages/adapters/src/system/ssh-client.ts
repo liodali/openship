@@ -4,6 +4,7 @@ import type { ClientChannel, ConnectConfig, SFTPWrapper } from "ssh2";
 import type { Duplex, Readable } from "node:stream";
 
 import { assertSshDestination, safeErrorMessage } from "@repo/core";
+import { resolveHostOutsideTailnet } from "./outbound-target";
 import { openCloudflareSshStream } from "./cloudflare-ssh";
 
 import type { SshConfig } from "../types";
@@ -29,8 +30,31 @@ function toHostVerifier(config: SshConfig): ConnectConfig["hostVerifier"] {
   return (key: Buffer | string) => config.hostVerifier!(Buffer.isBuffer(key) ? key : Buffer.from(key));
 }
 
+/**
+ * The authentication methods this connection may offer, in the order ssh2's own
+ * default would offer them — minus "none".
+ *
+ * ssh2 asks every server to authenticate it with NOTHING before it tries the
+ * configured password or key. A server that says yes has then signed in
+ * without ever seeing that credential — which is exactly what Tailscale SSH
+ * does, as the controller's own tailnet identity. So for every connection that
+ * is not an explicit Tailscale SSH one, the real credential goes first.
+ */
+function credentialFirstAuth(config: SshConfig): NonNullable<ConnectConfig["authHandler"]> {
+  const order = [
+    ...(config.password !== undefined ? ["password" as const] : []),
+    ...(config.privateKey !== undefined ? ["publickey" as const] : []),
+    ...(config.sshAgent !== undefined ? ["agent" as const] : []),
+  ];
+  let next = 0;
+  return (_methodsLeft, _partialSuccess, done) => {
+    if (next >= order.length) return false;
+    return order[next++]!;
+  };
+}
+
 function toConnectConfig(config: SshConfig): ConnectConfig {
-  return {
+  const connect: ConnectConfig = {
     host: config.host,
     port: config.port ?? 22,
     username: config.username ?? "root",
@@ -51,10 +75,25 @@ function toConnectConfig(config: SshConfig): ConnectConfig {
     // a bare "exited with code 1"). Still detects a truly-dead link within ~2.5m.
     keepaliveCountMax: 10,
   };
+  // Tailscale SSH is the one connection whose credential IS the tailnet
+  // identity: it keeps ssh2's default, which offers "none".
+  if (config.tailscaleSsh) return connect;
+  return { ...connect, authHandler: credentialFirstAuth(config) };
 }
 
 export async function connectSshClient(config: SshConfig): Promise<StreamLocalCapableClient> {
   assertSshDestination(config);
+  // A connection that was not authorized to use the controller's tailnet must
+  // not end up on one, whatever it says about itself: not through an explicit
+  // Tailscale connection (refused when it was saved), and not through a tailnet
+  // address typed under another connection with any credential attached. The
+  // address that was checked is the one dialed.
+  // Not for the Cloudflare Access transport: its hostname names an application
+  // that cloudflared dials, and nothing here resolves it.
+  let dialHost = config.host;
+  if (!config.tailscaleSsh && !config.tailnetAuthorized && !config.hostChannel && config.sshTransport !== "cloudflare") {
+    ({ ip: dialHost } = await resolveHostOutsideTailnet(config.host));
+  }
   // ssh-keyscan cannot reach an Access application over its public SSH port.
   if (config.sshTransport !== "cloudflare") await reconcileKnownHosts(config);
 
@@ -100,7 +139,7 @@ export async function connectSshClient(config: SshConfig): Promise<StreamLocalCa
     });
 
     try {
-      client.connect({ ...toConnectConfig(config), ...(transport ? { sock: transport } : {}) });
+      client.connect({ ...toConnectConfig(config), host: dialHost, ...(transport ? { sock: transport } : {}) });
     } catch (err) {
       observeCaughtError(err, "adapters/system/ssh-client");
       transport?.destroy();

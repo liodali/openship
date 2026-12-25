@@ -14,11 +14,19 @@ const h = vi.hoisted(() => ({
   script: "close" as "close" | "ready" | "auth-error" | "timeout",
   banner: "",
   connects: 0,
+  /** The host the most recent connection actually dialed. */
+  lastDialHost: "",
+  /** The authHandler handed to ssh2 for the most recent connection. */
+  authHandler: undefined as unknown,
 }));
+const dns = vi.hoisted(() => ({ lookup: vi.fn() }));
+vi.mock("node:dns/promises", () => dns);
 vi.mock("ssh2", () => ({
   Client: class FakeClient extends EventEmitter {
-    connect() {
+    connect(config: { authHandler?: unknown; host?: unknown }) {
       h.connects += 1;
+      h.authHandler = config.authHandler;
+      h.lastDialHost = String((config as { host?: unknown }).host);
       queueMicrotask(() => {
         if (h.script === "ready") return void this.emit("ready");
         if (h.script === "auth-error")
@@ -66,6 +74,7 @@ async function failure(config: SshConfig): Promise<string> {
 
 afterEach(() => {
   h.banner = "";
+  dns.lookup.mockReset();
 });
 
 import { createExecutor } from "../src/system/executor";
@@ -147,5 +156,109 @@ describe("a credential-free config through the real factories", () => {
     expect(() => resolveDockerTransport(base)).toThrow(
       /requires one of privateKey, sshAgent, or password/,
     );
+  });
+});
+
+/** Play a recorded authHandler the way ssh2 does: keep asking until it says stop. */
+function offeredMethods(authHandler: unknown): string[] {
+  if (typeof authHandler !== "function") return ["<ssh2 default: none first>"];
+  const offered: string[] = [];
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const next = (
+      authHandler as (left: string[], partial: boolean, done: (value: unknown) => void) => unknown
+    )(["publickey", "password"], false, () => {});
+    if (next === false || next === undefined) return offered;
+    offered.push(String(next));
+  }
+  throw new Error("authHandler never stopped");
+}
+
+describe("a connection presents its real credential first", () => {
+  it("never asks an ordinary server to authenticate it with nothing", async () => {
+    h.script = "ready";
+    await connectSshClient({
+      host: "203.0.113.10",
+      port: 22,
+      username: "root",
+      password: "secret",
+      tailnetAuthorized: true,
+    });
+    expect(offeredMethods(h.authHandler)).toEqual(["password"]);
+  });
+
+  it("keeps ssh2's own order for the methods a config has — minus none", async () => {
+    h.script = "ready";
+    const base = { host: "203.0.113.10", port: 22, username: "root", tailnetAuthorized: true };
+    await connectSshClient({ ...base, privateKey: "key" });
+    expect(offeredMethods(h.authHandler)).toEqual(["publickey"]);
+    await connectSshClient({ ...base, sshAgent: "/tmp/agent" });
+    expect(offeredMethods(h.authHandler)).toEqual(["agent"]);
+    await connectSshClient({ ...base, privateKey: "key", sshAgent: "/tmp/agent" });
+    expect(offeredMethods(h.authHandler)).toEqual(["publickey", "agent"]);
+    await connectSshClient({ ...base, password: "secret", privateKey: "key" });
+    expect(offeredMethods(h.authHandler)).toEqual(["password", "publickey"]);
+  });
+
+  it("lets ONLY an explicit Tailscale SSH connection offer nothing", async () => {
+    h.script = "ready";
+    await connectSshClient(peer);
+    expect(h.authHandler).toBeUndefined();
+  });
+});
+
+describe("a connection that was not authorized to use the tailnet", () => {
+  const plain = { host: "server.example.test", port: 22, username: "root", password: "secret" };
+
+  it("refuses a tailnet address typed as a literal, before anything is sent", async () => {
+    const before = h.connects;
+    const message = await failure({ ...plain, host: "100.64.0.1" });
+    expect(message).toMatch(/on a Tailscale tailnet/);
+    expect(h.connects).toBe(before);
+  });
+
+  it("refuses a name that resolves onto the tailnet", async () => {
+    dns.lookup.mockResolvedValue([{ address: "100.64.81.53", family: 4 }]);
+    const before = h.connects;
+    expect(await failure(plain)).toMatch(/on a Tailscale tailnet/);
+    expect(h.connects).toBe(before);
+  });
+
+  it("refuses a name with even one tailnet answer among others", async () => {
+    dns.lookup.mockResolvedValue([
+      { address: "203.0.113.10", family: 4 },
+      { address: "fd7a:115c:a1e0::1", family: 6 },
+    ]);
+    expect(await failure(plain)).toMatch(/on a Tailscale tailnet/);
+  });
+
+  it("dials the address it checked for an ordinary name, so it cannot resolve differently later", async () => {
+    h.script = "ready";
+    dns.lookup.mockResolvedValue([
+      { address: "192.168.1.20", family: 4 },
+      { address: "fd00::1", family: 6 },
+    ]);
+    await connectSshClient(plain);
+    expect(dns.lookup).toHaveBeenCalledWith("server.example.test", { all: true });
+    expect(h.lastDialHost).toBe("192.168.1.20");
+  });
+
+  it("is not second-guessed once authorized: no lookup, the host dialed as given", async () => {
+    h.script = "ready";
+    dns.lookup.mockRejectedValue(new Error("must not resolve"));
+    await connectSshClient({ ...plain, tailnetAuthorized: true });
+    expect(dns.lookup).not.toHaveBeenCalled();
+    expect(h.lastDialHost).toBe("server.example.test");
+  });
+
+  it("leaves the channel to our own box alone", async () => {
+    h.script = "ready";
+    await connectSshClient({
+      host: "100.64.0.1",
+      port: 22,
+      username: "root",
+      privateKey: "key",
+      hostChannel: true,
+    });
+    expect(dns.lookup).not.toHaveBeenCalled();
   });
 });

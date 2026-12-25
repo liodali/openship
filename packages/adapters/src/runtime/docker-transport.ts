@@ -11,7 +11,7 @@ import { createCloudDockerTransport } from "./cloud/docker-transport";
 import { createDockerSshBridge, type DockerSshBridge } from "./docker-ssh-agent";
 import type { DockerRegistryAuth } from "./docker-auth";
 
-export interface DockerConnectionOptions extends Pick<SshConfig, "useSystemSsh" | "sshTransport" | "sshJumpHost" | "sshArgs" | "tailscaleSsh" | "connectionNetwork"> {
+export interface DockerConnectionOptions extends Pick<SshConfig, "useSystemSsh" | "sshTransport" | "sshJumpHost" | "sshArgs" | "tailscaleSsh" | "connectionNetwork" | "tailnetAuthorized"> {
   /** Transport type */
   transport?: "socket" | "ssh" | "tcp" | "cloud";
 

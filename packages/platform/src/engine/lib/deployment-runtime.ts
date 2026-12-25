@@ -1085,6 +1085,7 @@ function toDockerSshTransport(ssh: SshConfig, executor: CommandExecutor): Docker
     useSystemSsh: ssh.useSystemSsh,
     tailscaleSsh: ssh.tailscaleSsh,
     connectionNetwork: ssh.connectionNetwork,
+    tailnetAuthorized: ssh.tailnetAuthorized,
   };
 }
 

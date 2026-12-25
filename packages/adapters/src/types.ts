@@ -857,6 +857,14 @@ export interface SshConfig {
    * reason as an SSH banner and closing, so diagnostics read that banner.
    */
   tailscaleSsh?: boolean;
+  /**
+   * Whether this connection may use the controller's own tailnet membership.
+   * Set by `buildSshConfig` from the operator-identity gate. When it is not
+   * set, the dial refuses a tailnet destination however the address was
+   * spelled — so neither a label nor a dummy password can borrow the
+   * controller's identity. The host channel to our own box is exempt.
+   */
+  tailnetAuthorized?: boolean;
   /** Allowlisted `ssh` connection tuning arguments. Honored by the system-ssh path. */
   sshArgs?: string;
   /**

@@ -49,7 +49,7 @@ import { formatDuration, systemDebug } from "./system-debug";
 import { decryptSecretField } from "./credential-encryption";
 import { operatorSshKeyRoots, resolveSafeSshKeyPath } from "./ssh-key-path";
 import { isLocalHostRow } from "./box-org";
-import { assertOperatorSshAccess } from "./operator-ssh-access";
+import { assertOperatorSshAccess, mayUseOperatorIdentity } from "./operator-ssh-access";
 import {
   assertSshDestination,
   isTailscaleSshAuth,
@@ -216,6 +216,15 @@ export async function buildSshConfig(
     config.port = TAILSCALE_SSH_PORT;
   } else {
     return null;
+  }
+
+  // Whether this connection may use the controller's own tailnet membership —
+  // the same gate that decided whether it could be a Tailscale connection at
+  // all. The dial enforces it: a connection without it refuses a tailnet
+  // address, however that was spelled, so one typed under the default
+  // connection with a password attached gets no further.
+  if (!env.CLOUD_MODE) {
+    config.tailnetAuthorized = await mayUseOperatorIdentity(settings.organizationId, options?.localBootstrap);
   }
 
   return config;

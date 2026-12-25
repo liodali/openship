@@ -243,7 +243,41 @@ describe("Tailscale SSH authentication", () => {
       expect(wire.connects).toHaveLength(1);
       expect(wire.connects[0]).toMatchObject({ host: peer, port: 22, username: "root" });
       expectCredentialFree(wire.connects[0]!);
+      // It is the one connection allowed to ask the server for nothing, so it
+      // keeps ssh2's own method order.
+      expect(wire.connects[0]).not.toHaveProperty("authHandler");
       expect(wire.commands.at(-1)).toMatch(/echo ok$/);
+    }
+  });
+
+  it("presents a real password first for an ordinary login on the tailnet — never nothing", async () => {
+    // ssh2 asks every server to authenticate it with nothing before trying the
+    // password. A Tailscale SSH server would say yes, signing in the controller's
+    // identity without ever seeing this password. So nothing is never offered
+    // outside Tailscale SSH; the password the operator typed is what gets sent.
+    const { native, remote } = await clients();
+    for (const client of [native, remote]) {
+      wire.connects = [];
+      const result = await client.testConnection({
+        sshHost: peer,
+        sshAuthMethod: "password",
+        sshPassword: "a-real-password",
+        connectionNetwork: "tailscale",
+      });
+      expect(result).toMatchObject({ ok: true });
+      const offered: unknown[] = [];
+      const authHandler = wire.connects[0]!.authHandler as (
+        left: string[],
+        partial: boolean,
+        done: (value: unknown) => void,
+      ) => unknown;
+      expect(authHandler).toBeTypeOf("function");
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const next = authHandler(["publickey", "password"], false, () => {});
+        if (next === false) break;
+        offered.push(next);
+      }
+      expect(offered).toEqual(["password"]);
     }
   });
 
