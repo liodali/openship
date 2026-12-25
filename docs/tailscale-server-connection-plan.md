@@ -73,6 +73,93 @@ design, and the controller's own health check flags SELinux as possibly
 breaking it. Assisted enrollment (phase 4) and provider-created destinations
 (phase 5) remain separate slices.
 
+### Delivered: Tailscale SSH — sign-in by tailnet identity
+
+Section 10 assumed native Tailscale SSH needed its own executor because the
+`tailscale ssh` client would have to run on the controller host. That was wrong,
+and the cheaper design is also the better one. **Tailscale SSH is something the
+server does**: the destination's `tailscaled` takes over port 22 on its tailnet
+address and decides by tailnet identity who may log in as which user. Any SSH
+client can connect, including Openship's existing `ssh2` executor, which with no
+credential configured offers only SSH's `none` method.
+
+So Tailscale SSH is an authentication method (`sshAuthMethod: "tailscale"`), not
+a transport:
+
+- **No credential is stored or sent.** `buildSshConfig` sets `tailscaleSsh` and
+  fixes the port to 22 — the only port Tailscale SSH listens on, whatever the
+  machine's ordinary sshd uses. A stale key from an earlier method is cleared.
+- **Validation** at save time and at the sink: it requires the Tailscale
+  connection, direct transport, no jump host, and port 22.
+- **The policy is the tailnet admin's.** Tailscale's default SSH rule only
+  covers a member's own devices after a browser check, so tagged servers need an
+  explicit `accept` rule; a `check` action needs a browser approval Openship
+  cannot give. Openship never edits the policy.
+- **A refusal is reported in the server's own words.** Tailscale SSH answers a
+  connection the policy does not allow by sending the reason as an SSH banner
+  and closing, with no error. The connect path now reads that banner and names
+  the policy instead of advising a firewall fix.
+- **Reachability proves the handshake.** The Tailscale SSH server completes TCP
+  and key exchange even when it refuses the login, so a TCP probe would call a
+  refused server reachable; these rows are probed with a real command.
+- **The controller's tailnet identity is an operator credential — keyed on the
+  NETWORK, not on a label.** It sends nothing, so what gets signed in is the
+  control plane's own tailnet membership. Reaching a tailnet address rides on
+  that membership already, so every Tailscale connection is the operator's to
+  allow, whatever authentication it declares. A first version keyed the gate on
+  the `tailscale` authentication label; a Tailscale connection declared as
+  "password" with any value attached walked straight past it.
+- **…and it is enforced at the dial.** `buildSshConfig` marks a connection with
+  the same predicate that admits it when saved. A connection without the mark
+  cannot end up on a tailnet address: a literal is refused, a name is resolved
+  and refused if any answer is on the tailnet, and the address that was checked
+  is the one dialed. Other private networks are deliberately untouched — an
+  organization that does not own the box keeps the access it always had.
+- **Nothing is offered only where nothing is meant.** ssh2 asks every server to
+  authenticate it with nothing before trying the configured password or key. A
+  Tailscale SSH server says yes, signing in the controller's identity without
+  ever seeing that credential. So every connection that is not an explicit
+  Tailscale SSH one presents its real credential first.
+- **Only the organization that owns the box may use it** — the same gate as the
+  operator's agent and Cloudflare tunnel identity — and it is never lent to
+  another organization, including through a server-backed backup.
+- **Backups follow the server.** A server that backs up to itself over SFTP
+  keeps working after the switch: the hydration marks the destination as signing
+  in by tailnet identity, and the adapter connects with nothing to decrypt.
+- **Three guards required a credential.** The executor's constructor, the Docker
+  transport and the backup hydration each refused a config with no key and no
+  password. A server could be saved but never reached, and the test that should
+  have caught it mocked the connectivity check one layer above the first guard.
+  Tests for this path now fake only the socket and run the real factory and
+  executor.
+
+Prerequisites on the tailnet, both the operator's: an SSH rule with action
+`accept` for the controller's identity, and Tailscale SSH enabled on the target
+(`tailscale set --ssh`). Verified live before the policy change: from inside the
+API container the handshake reaches the auth step and the server answers
+"tailnet policy does not permit you to SSH to this node" — so everything up to
+the policy is proven.
+
+Validated against a real machine once the tailnet allowed it — from inside
+the production API container to a tagged server, with no credential sent. All
+of it passed: signing in by tailnet identity; running commands as the
+requested user with passwordless sudo; exit codes and stderr; streaming bytes
+into a command; an SFTP write with a remote extract; the Docker API over the
+exec channel (`dial-stdio`, HTTP 200); an interactive shell with a PTY and a
+window resize; and direct TCP forwarding. One lesson from the run: request the
+terminal the way `SshExecutor.openShell` does — a PTY requested with a false
+window is accepted and then never answers, which reads exactly like a server
+that refuses terminals.
+
+The rule that made it work, since the first one offered did not match
+anything: the rule has to name the tags the machines really carry. A tagged
+source is identified by its tag, not by a user's membership, so
+`autogroup:member` never covers the controller — for the installation this
+was built on, `src: tag:contabo`, `dst: tag:ovh`, `users: rocky`, action
+`accept`. The tag was verified with `tailscale status --json` (each peer's
+`Tags`), not read off a column heading in `tailscale status`, which shows a
+generic marker for any tagged device.
+
 
 ## 1. Objective
 

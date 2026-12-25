@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  assertSshAuthMethod,
   assertSshDestination,
   assertSshSettings,
   connectionChoiceFor,
+  isTailscaleSshAuth,
   normalizeSshConnectionNetwork,
   sshSettingsForChoice,
+  TAILSCALE_SSH_PORT,
 } from "../src/ssh-options";
-import { isTailnetIp, resolveTailnetHost, SsrfError } from "../src/network/outbound-target";
+import { isTailnetIp, resolveHostOutsideTailnet, resolveTailnetHost, SsrfError } from "../src/network/outbound-target";
 
 const dns = vi.hoisted(() => ({ lookup: vi.fn() }));
 vi.mock("node:dns/promises", () => dns);
@@ -172,5 +175,70 @@ describe("connection choice mapping", () => {
     for (const choice of ["ssh", "tailscale", "cloudflare"] as const) {
       expect(connectionChoiceFor(sshSettingsForChoice(choice))).toBe(choice);
     }
+  });
+});
+
+describe("Tailscale SSH authentication", () => {
+  const tailscale = { sshHost: "host.tailnet-name.ts.net", sshAuthMethod: "tailscale", connectionNetwork: "tailscale" };
+
+  it("is the tailnet's own SSH, so it is exactly a Tailscale connection on port 22", () => {
+    expect(isTailscaleSshAuth("tailscale")).toBe(true);
+    expect(TAILSCALE_SSH_PORT).toBe(22);
+    expect(() => assertSshAuthMethod(tailscale)).not.toThrow();
+    expect(() => assertSshAuthMethod({ ...tailscale, sshPort: 22 })).not.toThrow();
+    // The same rules run through the shared settings check used when saving.
+    expect(() => assertSshSettings({ ...tailscale, sshUser: "rocky" })).not.toThrow();
+  });
+
+  it("refuses the settings that would misdescribe the connection", () => {
+    expect(() => assertSshAuthMethod({ ...tailscale, connectionNetwork: undefined }))
+      .toThrow(/only available on a Tailscale connection/);
+    expect(() => assertSshAuthMethod({ ...tailscale, connectionNetwork: "default" }))
+      .toThrow(/only available on a Tailscale connection/);
+    expect(() => assertSshAuthMethod({ ...tailscale, sshPort: 1234 })).toThrow(/listens on port 22/);
+    expect(() => assertSshAuthMethod({ ...tailscale, sshTransport: "cloudflare" })).toThrow(/without Cloudflare Access or a jump host/);
+    expect(() => assertSshAuthMethod({ ...tailscale, sshJumpHost: "bastion.example.com" })).toThrow(/without Cloudflare Access or a jump host/);
+  });
+
+  it("leaves every other authentication method exactly as it was", () => {
+    // An ordinary server on any port, and any non-Tailscale port on a tailnet
+    // address with a key — the rules above are about Tailscale SSH only.
+    expect(() => assertSshAuthMethod({ sshAuthMethod: "password", sshPort: 2222 })).not.toThrow();
+    expect(() => assertSshAuthMethod({ sshAuthMethod: "key", connectionNetwork: "tailscale", sshPort: 1234 })).not.toThrow();
+    expect(() => assertSshAuthMethod({ sshAuthMethod: "agent", sshPort: 2222 })).not.toThrow();
+    expect(() => assertSshAuthMethod({})).not.toThrow();
+    expect(isTailscaleSshAuth(undefined)).toBe(false);
+  });
+});
+
+describe("resolveHostOutsideTailnet", () => {
+  it("returns public and ordinary private literals untouched, without a lookup", async () => {
+    await expect(resolveHostOutsideTailnet("203.0.113.10")).resolves.toEqual({ ip: "203.0.113.10", family: 4 });
+    // An organization that does not own the box keeps the ordinary private-network
+    // access it always had; only the tailnet is the operator's.
+    await expect(resolveHostOutsideTailnet("192.168.1.20")).resolves.toEqual({ ip: "192.168.1.20", family: 4 });
+    await expect(resolveHostOutsideTailnet("10.0.0.5")).resolves.toEqual({ ip: "10.0.0.5", family: 4 });
+    expect(dns.lookup).not.toHaveBeenCalled();
+  });
+
+  it("refuses a tailnet literal", async () => {
+    for (const host of ["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::1", "::ffff:100.64.0.1"]) {
+      await expect(resolveHostOutsideTailnet(host), host).rejects.toThrow(/on a Tailscale tailnet/);
+    }
+  });
+
+  it("refuses a name with any tailnet answer, and dials the address it checked otherwise", async () => {
+    dns.lookup.mockResolvedValue([{ address: "203.0.113.10", family: 4 }, { address: "100.64.81.53", family: 4 }]);
+    await expect(resolveHostOutsideTailnet("split.example.test")).rejects.toBeInstanceOf(SsrfError);
+    // An ordinary private answer — ULA outside Tailscale's prefix included — passes,
+    // and the IPv4 one is what gets dialed.
+    dns.lookup.mockResolvedValue([{ address: "fd00::1", family: 6 }, { address: "192.168.1.20", family: 4 }]);
+    await expect(resolveHostOutsideTailnet("lan.example.test")).resolves.toEqual({ ip: "192.168.1.20", family: 4 });
+  });
+
+  it("refuses the internal hostnames and reports an unresolvable name", async () => {
+    await expect(resolveHostOutsideTailnet("localhost")).rejects.toBeInstanceOf(SsrfError);
+    dns.lookup.mockRejectedValue(new Error("ENOTFOUND"));
+    await expect(resolveHostOutsideTailnet("gone.example.test")).rejects.toThrow(/Cannot resolve/);
   });
 });

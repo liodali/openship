@@ -25,7 +25,7 @@ import { repos, type BackupDestination } from "@repo/db";
 import type { BackupDestinationRow } from "@repo/adapters";
 import { encryptSecretField } from "../../lib/credential-encryption";
 import { resolveSafeSshKeyPath } from "../../lib/ssh-key-path";
-import { safeErrorMessage } from "@repo/core";
+import { isTailscaleSshAuth, safeErrorMessage, TAILSCALE_SSH_PORT } from "@repo/core";
 import { assertLocalDestinationAllowed } from "./local-gate";
 import { assertNativeSshSettings } from "../../native/execution-policy";
 import { env } from "../../config/env";
@@ -122,6 +122,7 @@ export async function hydrateServerAdapterRow(params: {
   let sftpPasswordEnc: string | null = null;
   let sftpPrivateKeyEnc: string | null = null;
   let sftpKeyPassphraseEnc: string | null = null;
+  let tailscaleSsh = false;
 
   if (server.sshAuthMethod === "password" && server.sshPassword) {
     sftpPasswordEnc = server.sshPassword;
@@ -164,6 +165,17 @@ export async function hydrateServerAdapterRow(params: {
     if (server.sshKeyPassphrase) {
       sftpKeyPassphraseEnc = server.sshKeyPassphrase;
     }
+  } else if (isTailscaleSshAuth(server.sshAuthMethod)) {
+    // Tailscale SSH has no credential to lend, and needs none: the tailnet
+    // identity is the credential. The adapter is told so and dials the tailnet
+    // address on port 22. A backup must not silently outlive the connection it
+    // depends on, so the server has to actually be on the Tailscale network.
+    if (server.connectionNetwork !== "tailscale") {
+      throw new Error(
+        `Server ${server.id} uses Tailscale SSH outside a Tailscale connection. Fix the server's connection before using it for backups.`,
+      );
+    }
+    tailscaleSsh = true;
   } else {
     throw new Error(
       `Server ${server.id} has no usable SSH credentials (auth method: ${server.sshAuthMethod ?? "(unset)"})`,
@@ -181,7 +193,7 @@ export async function hydrateServerAdapterRow(params: {
     bucket: null,
     pathPrefix,
     sshHost: server.sshHost,
-    sshPort: server.sshPort ?? 22,
+    sshPort: tailscaleSsh ? TAILSCALE_SSH_PORT : (server.sshPort ?? 22),
     sshUser: server.sshUser ?? "root",
     sshHostKey: server.sshHostKey,
     serverId,
@@ -190,5 +202,6 @@ export async function hydrateServerAdapterRow(params: {
     sftpPasswordEnc,
     sftpPrivateKeyEnc,
     sftpKeyPassphraseEnc,
+    ...(tailscaleSsh ? { sftpTailscaleSsh: true } : {}),
   };
 }

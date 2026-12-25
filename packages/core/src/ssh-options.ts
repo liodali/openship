@@ -45,6 +45,43 @@ export function connectionChoiceFor(settings: {
   return normalizeSshConnectionNetwork(settings.connectionNetwork) === "tailscale" ? "tailscale" : "ssh";
 }
 
+/**
+ * Tailscale SSH as an authentication method: the destination's `tailscaled` IS
+ * the SSH server on the tailnet address, port 22, and it accepts or refuses the
+ * connection by tailnet identity. The client sends no credential at all, so
+ * who can log in as which user is decided by the tailnet's SSH policy — never
+ * by a password, a key, or anything stored here.
+ */
+export const TAILSCALE_SSH_AUTH = "tailscale";
+
+/** The only port Tailscale SSH ever listens on: tailnet traffic to :22 is intercepted. */
+export const TAILSCALE_SSH_PORT = 22;
+
+export function isTailscaleSshAuth(method: unknown): boolean {
+  return method === TAILSCALE_SSH_AUTH;
+}
+
+/** Where Tailscale SSH makes sense, and what it fixes. */
+export function assertSshAuthMethod(settings: {
+  sshAuthMethod?: string | null;
+  sshTransport?: string | null;
+  connectionNetwork?: string | null;
+  sshPort?: number | null;
+  sshJumpHost?: string | null;
+}): void {
+  if (!isTailscaleSshAuth(settings.sshAuthMethod)) return;
+  if (normalizeSshConnectionNetwork(settings.connectionNetwork) !== "tailscale") {
+    throw new Error("Tailscale SSH is only available on a Tailscale connection.");
+  }
+  if (normalizeSshTransport(settings.sshTransport) !== "direct" || settings.sshJumpHost?.trim()) {
+    throw new Error("Tailscale SSH uses the tailnet directly, without Cloudflare Access or a jump host.");
+  }
+  const port = settings.sshPort ?? 22;
+  if (port !== TAILSCALE_SSH_PORT) {
+    throw new Error(`Tailscale SSH listens on port ${TAILSCALE_SSH_PORT} of the tailnet address.`);
+  }
+}
+
 export function cloudflareSshUrl(host: string): string {
   // Cloudflare Access needs a public application hostname, not a URL, an IP,
   // or OpenSSH substitutions. The same validation protects both ssh clients.
@@ -95,9 +132,22 @@ export function assertSshDestination(config: {
   sshJumpHost?: string;
   sshTransport?: string | null;
   connectionNetwork?: string | null;
+  /** Set only by `buildSshConfig`, after it validated the connection. */
+  tailscaleSsh?: boolean;
 }): void {
   const transport = normalizeSshTransport(config.sshTransport);
   const connectionNetwork = normalizeSshConnectionNetwork(config.connectionNetwork);
+  if (config.tailscaleSsh) {
+    // The one setting that lets an executor connect with NO credential must
+    // never travel alone: it is re-checked here, where the dial happens, so a
+    // config cannot carry it onto another network or port.
+    if (connectionNetwork !== "tailscale" || transport !== "direct" || config.sshJumpHost?.trim()) {
+      throw new Error("Tailscale SSH is only available on a Tailscale connection.");
+    }
+    if ((config.port ?? TAILSCALE_SSH_PORT) !== TAILSCALE_SSH_PORT) {
+      throw new Error(`Tailscale SSH listens on port ${TAILSCALE_SSH_PORT} of the tailnet address.`);
+    }
+  }
   if (connectionNetwork === "tailscale") {
     // Tailscale is the network layer under ordinary direct SSH. It has no
     // semantics together with Cloudflare Access (an application-hostname
@@ -143,6 +193,7 @@ export function assertSshSettings(settings: {
   sshArgs?: string | null;
   sshTransport?: string | null;
   connectionNetwork?: string | null;
+  sshAuthMethod?: string | null;
 }): void {
   assertSshDestination({
     host: settings.sshHost?.trim() ?? "",
@@ -152,5 +203,6 @@ export function assertSshSettings(settings: {
     sshTransport: settings.sshTransport,
     connectionNetwork: settings.connectionNetwork,
   });
+  assertSshAuthMethod(settings);
   parseSshTuningArgs(settings.sshArgs);
 }

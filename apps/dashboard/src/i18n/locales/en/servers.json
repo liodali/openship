@@ -462,6 +462,8 @@
     "passwordPlaceholderEnter": "Enter server password",
     "agentInfoBefore": "Connects using this machine's SSH agent — like VSCode, no password or key needed. The host running OpenShip must already have access to this server (a key loaded in its ",
     "agentInfoAfter": ").",
+    "tailscaleSsh": "Tailscale SSH",
+    "tailscaleSshNote": "No SSH key or password: your tailnet identity signs you in, on port 22. Your tailnet's SSH policy decides who can connect.",
     "keyModePaste": "Paste / Upload",
     "keyModePath": "Host path",
     "keyPath": "Key Path",
@@ -536,6 +538,7 @@
     "user": "User",
     "auth": "Auth",
     "authSshKey": "SSH Key",
+    "authTailscale": "Tailscale SSH",
     "authPassword": "Password",
     "cancel": "Cancel",
     "remove": "Remove",
@@ -1259,7 +1262,7 @@
     "registeredNote": "This machine is already connected as a server. Adding it again creates a second server entry.",
     "offlineNote": "This machine is offline. Check that Tailscale is running on it before testing the connection.",
     "blocksIncomingNote": "This machine blocks incoming Tailscale connections. Allow them in its Tailscale settings first.",
-    "sshEnabledNote": "Tailscale SSH is enabled on this machine and answers port 22. Use the port of its ordinary SSH server, or the connection test will fail.",
+    "sshEnabledNote": "Tailscale SSH is enabled on this machine, so you can sign in with your tailnet identity — no key or password.",
     "connectTitle": "Connect your Tailscale account",
     "connectBody": "Pick a machine from your tailnet instead of typing its address. Openship only lists devices and never changes your tailnet.",
     "connectAction": "Connect Tailscale account",
@@ -1267,7 +1270,8 @@
     "orManual": "You can also enter the tailnet address above.",
     "loadFailed": "Could not load the machines in your tailnet.",
     "retry": "Retry",
-    "empty": "This tailnet has no machines yet."
+    "empty": "This tailnet has no machines yet.",
+    "sshDisabledNote": "Tailscale SSH is not enabled on this machine. Use its SSH key or password."
   },
   "managedControls": {
     "retry": "Refresh status",

@@ -44,6 +44,13 @@ export function describeSshAuthFailure(config: SshConfig, originalMessage: strin
     );
   }
 
+  if (config.tailscaleSsh) {
+    return (
+      `Tailscale SSH did not accept ${target}. No SSH key or password is involved: ` +
+      `check that your tailnet's SSH policy allows the machine running Openship to connect as this user. (${originalMessage})`
+    );
+  }
+
   if (config.password) {
     return `SSH password authentication failed for ${target}. Check the username/password, or verify that the server allows password login. (${originalMessage})`;
   }
@@ -96,6 +103,25 @@ export function describeSshConnectFailure(config: SshConfig, originalMessage: st
     return (
       `Cannot reach ${target} over SSH. Check the network connection and cloudflared sign-in on the machine running Openship, ` +
       `the Access policy, and the tunnel's SSH origin. (${originalMessage})`
+    );
+  }
+
+  // Tailscale SSH. The server names its own verdict: when the tailnet policy does
+  // not permit the connection it sends the reason as a banner and closes. That is
+  // a policy answer, not a network one — and nothing here can fix it, because the
+  // policy is the tailnet admin's and Openship deliberately never edits it.
+  if (config.tailscaleSsh) {
+    if (/closed the connection|does not permit|policy/i.test(originalMessage)) {
+      return (
+        `Tailscale SSH refused ${target}. The machine answered and then closed the connection, ` +
+        `which is your tailnet policy's decision: allow the machine running Openship to SSH to it as this user ` +
+        `with action "accept" in your tailnet's access controls. A "check" action needs a browser approval ` +
+        `Openship cannot give. (${originalMessage})`
+      );
+    }
+    return (
+      `Cannot reach ${target} over Tailscale SSH. Check that the machine running Openship is joined to the tailnet, ` +
+      `and that Tailscale SSH is enabled on the target. (${originalMessage})`
     );
   }
 
