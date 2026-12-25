@@ -1233,13 +1233,28 @@
     "direct": "直接 SSH",
     "hostname": "Access ホスト名",
     "help": "Cloudflare Access のホスト名とサーバーの SSH 認証情報を使用します。OpenShip を実行するマシンで Cloudflare にログインしてください。Windows アプリには必要なクライアントが含まれています。他の環境には cloudflared が必要です。",
-    "openAccess": "Cloudflare Access を開く"
-  },
-  "connectionNetwork": {
-    "label": "ネットワーク",
-    "default": "直接ネットワーク",
+    "openAccess": "Cloudflare Access を開く",
     "tailscale": "Tailscale",
-    "help": "Tailscale 経由でサーバーに接続します。tailnet アドレス（100.64.0.0/10 または MagicDNS 名）と通常の SSH 認証情報を入力してください。コントローラーホストは tailnet に参加している必要があります。ポート 22 の Tailscale ネイティブ SSH は使用しません。"
+    "tailscaleHelp": "Tailscale 経由でサーバーに接続します。tailnet アドレス（100.64.0.0/10 または MagicDNS 名）と通常の SSH 認証情報を入力してください。コントローラーホストは tailnet に参加している必要があります。ポート 22 の Tailscale ネイティブ SSH は使用しません。"
+  },
+  "tailscale": {
+    "machine": "マシン",
+    "manual": "アドレスを手動で入力",
+    "online": "オンライン",
+    "offline": "オフライン",
+    "registered": "接続済み",
+    "registeredNote": "このマシンはすでにサーバーとして接続されています。再度追加すると 2 つ目のサーバー登録が作成されます。",
+    "offlineNote": "このマシンはオフラインです。接続をテストする前に、Tailscale が動作していることを確認してください。",
+    "blocksIncomingNote": "このマシンは着信 Tailscale 接続をブロックしています。先に Tailscale の設定で許可してください。",
+    "sshEnabledNote": "このマシンでは Tailscale SSH が有効で、ポート 22 で応答します。通常の SSH サーバーのポートを使用しないと、接続テストは失敗します。",
+    "connectTitle": "Tailscale アカウントを接続",
+    "connectBody": "アドレスを入力する代わりに、tailnet 内のマシンを選択します。Openship はデバイスの一覧を取得するだけで、tailnet を変更することはありません。",
+    "connectAction": "Tailscale アカウントを接続",
+    "noPermission": "組織の管理者に Tailscale アカウントの接続を依頼するか、上に tailnet アドレスを入力してください。",
+    "orManual": "上に tailnet アドレスを入力することもできます。",
+    "loadFailed": "tailnet 内のマシンを読み込めませんでした。",
+    "retry": "再試行",
+    "empty": "この tailnet にはまだマシンがありません。"
   },
   "acquire": {
     "connected": {

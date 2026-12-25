@@ -8,6 +8,8 @@ import {
   type ResourceOperationSchema,
   type ServerOperations,
   type ServerDetail,
+  type TailscaleDevice,
+  type TailscaleInventory,
 } from "@repo/contracts";
 import { endpoints } from "./endpoints";
 // Removal types + the timeout rule live with the pure helpers so the modal and this
@@ -785,6 +787,13 @@ export const systemApi = {
    */
   probeReachability: (id: string) =>
     api.get<ServerReachability>(endpoints.system.serverReachability(id)),
+
+  /** The machines of the connected Tailscale tailnet, or `connected: false` when no account is. */
+  listTailscaleDevices: () =>
+    api.get<{ data: TailscaleInventory }>(endpoints.system.tailscaleDevices),
+  /** One machine's full record — the list response does not say whether Tailscale SSH is on. */
+  getTailscaleDevice: (id: string) =>
+    api.get<{ data: TailscaleDevice }>(endpoints.system.tailscaleDevice(id)),
 
   /** Create a new server */
   createServerEntry: (data: Record<string, unknown>) =>

@@ -1233,13 +1233,28 @@
     "direct": "Direktes SSH",
     "hostname": "Access-Hostname",
     "help": "Verwende deinen Cloudflare-Access-Hostnamen und die SSH-Zugangsdaten deines Servers. Melde dich auf dem Rechner mit OpenShip bei Cloudflare an. Die Windows-App enthält den erforderlichen Client; andere Installationen benötigen cloudflared.",
-    "openAccess": "Cloudflare Access öffnen"
-  },
-  "connectionNetwork": {
-    "label": "Netzwerk",
-    "default": "Direktes Netzwerk",
+    "openAccess": "Cloudflare Access öffnen",
     "tailscale": "Tailscale",
-    "help": "Erreicht den Server über Tailscale: Geben Sie seine Tailnet-Adresse (100.64.0.0/10 oder einen MagicDNS-Namen) mit den üblichen SSH-Anmeldeinformationen ein. Der Controller-Host muss dem Tailnet beigetreten sein. Natives Tailscale-SSH auf Port 22 wird nicht verwendet."
+    "tailscaleHelp": "Erreicht den Server über Tailscale: Geben Sie seine Tailnet-Adresse (100.64.0.0/10 oder einen MagicDNS-Namen) mit den üblichen SSH-Anmeldeinformationen ein. Der Controller-Host muss dem Tailnet beigetreten sein. Natives Tailscale-SSH auf Port 22 wird nicht verwendet."
+  },
+  "tailscale": {
+    "machine": "Maschine",
+    "manual": "Adresse manuell eingeben",
+    "online": "Online",
+    "offline": "Offline",
+    "registered": "Bereits verbunden",
+    "registeredNote": "Diese Maschine ist bereits als Server verbunden. Erneutes Hinzufügen erzeugt einen zweiten Servereintrag.",
+    "offlineNote": "Diese Maschine ist offline. Stellen Sie sicher, dass Tailscale auf ihr läuft, bevor Sie die Verbindung testen.",
+    "blocksIncomingNote": "Diese Maschine blockiert eingehende Tailscale-Verbindungen. Erlauben Sie sie zuerst in ihren Tailscale-Einstellungen.",
+    "sshEnabledNote": "Tailscale-SSH ist auf dieser Maschine aktiviert und antwortet auf Port 22. Verwenden Sie den Port ihres gewöhnlichen SSH-Servers, sonst schlägt der Verbindungstest fehl.",
+    "connectTitle": "Tailscale-Konto verbinden",
+    "connectBody": "Wählen Sie eine Maschine aus Ihrem Tailnet, statt ihre Adresse einzugeben. Openship listet nur Geräte auf und ändert Ihr Tailnet nie.",
+    "connectAction": "Tailscale-Konto verbinden",
+    "noPermission": "Bitten Sie einen Organisationsadministrator, das Tailscale-Konto zu verbinden, oder geben Sie die Tailnet-Adresse oben ein.",
+    "orManual": "Sie können die Tailnet-Adresse auch oben eingeben.",
+    "loadFailed": "Die Maschinen in Ihrem Tailnet konnten nicht geladen werden.",
+    "retry": "Erneut versuchen",
+    "empty": "Dieses Tailnet hat noch keine Maschinen."
   },
   "acquire": {
     "connected": {
