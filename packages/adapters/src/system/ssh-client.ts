@@ -64,6 +64,14 @@ export async function connectSshClient(config: SshConfig): Promise<StreamLocalCa
 
   return new Promise<StreamLocalCapableClient>((resolve, reject) => {
     let settled = false;
+    let banner = "";
+
+    // A server can speak before authentication. OpenSSH rarely does, but Tailscale
+    // SSH sends the reason it is refusing a connection this way — the tailnet policy
+    // verdict — and then closes. Kept because the close below carries no cause.
+    client.on("banner", (message: Buffer | string) => {
+      if (!banner) banner = String(message).replace(/\s+/g, " ").trim().slice(0, 240);
+    });
 
     client.on("ready", () => {
       if (settled) return;
@@ -85,7 +93,10 @@ export async function connectSshClient(config: SshConfig): Promise<StreamLocalCa
     client.on("close", () => {
       if (settled) return;
       settled = true;
-      reject(new Error(describeSshConnectFailure(config, "SSH connection closed before ready")));
+      reject(new Error(describeSshConnectFailure(
+        config,
+        banner ? `the server said "${banner}" and closed the connection` : "SSH connection closed before ready",
+      )));
     });
 
     try {

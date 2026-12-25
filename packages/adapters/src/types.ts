@@ -850,6 +850,13 @@ export interface SshConfig {
   /** Network layer of the dial. "tailscale": host is pinned through the tailnet
    *  resolver (100.64.0.0/10 only); SSH credentials and host-key checks unchanged. */
   connectionNetwork?: "default" | "tailscale";
+  /**
+   * Tailscale SSH: the destination's tailscaled is the SSH server, and it
+   * authenticates by tailnet identity — no password, key or agent is sent. It
+   * refuses a connection the tailnet's SSH policy does not allow by sending the
+   * reason as an SSH banner and closing, so diagnostics read that banner.
+   */
+  tailscaleSsh?: boolean;
   /** Allowlisted `ssh` connection tuning arguments. Honored by the system-ssh path. */
   sshArgs?: string;
   /**
