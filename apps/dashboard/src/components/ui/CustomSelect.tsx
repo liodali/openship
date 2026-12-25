@@ -19,6 +19,10 @@ interface Option<T extends string> {
   icon?: React.ReactNode;
   /** Optional dimmed second line under the label (domain, host, hint …). */
   description?: string;
+  /** Shown but not selectable: rendered dimmed, ignored on click and Enter. */
+  disabled?: boolean;
+  /** Small pill at the end of the row (status, role …). */
+  badge?: string;
 }
 
 interface CustomSelectFooterAction {
@@ -243,6 +247,8 @@ export function CustomSelect<T extends string>({
   };
 
   const handleSelect = (optionValue: T) => {
+    const option = filteredOptions.find((candidate) => candidate.value === optionValue);
+    if (option?.disabled) return;
     onChange(optionValue);
     setIsOpen(false);
     triggerRef.current?.focus();
@@ -356,17 +362,21 @@ export function CustomSelect<T extends string>({
                       data-index={index}
                       role="option"
                       aria-selected={isSelected}
-                      onClick={() => handleSelect(option.value)}
+                      aria-disabled={option.disabled || undefined}
+                      disabled={option.disabled || undefined}
+                      onClick={() => (option.disabled ? undefined : handleSelect(option.value))}
                       onMouseEnter={() => setHighlightedValue(option.value)}
                       className={`
                       w-full px-4 py-2.5 text-start flex items-center justify-between gap-2
                       text-sm transition-all duration-150
                       ${
-                        isSelected
-                          ? "bg-accent text-accent-foreground font-medium"
-                          : isHighlighted
-                            ? "text-foreground bg-accent/50"
-                            : "text-muted-foreground hover:text-foreground hover:bg-accent/50"
+                        option.disabled
+                          ? "opacity-50 cursor-not-allowed"
+                          : isSelected
+                            ? "bg-accent text-accent-foreground font-medium"
+                            : isHighlighted
+                              ? "text-foreground bg-accent/50"
+                              : "text-muted-foreground hover:text-foreground hover:bg-accent/50"
                       }
                     `}
                       type="button"
@@ -388,7 +398,12 @@ export function CustomSelect<T extends string>({
                           </>
                         )}
                       </span>
-                      {isSelected && (
+                      {option.badge && (
+                        <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                          {option.badge}
+                        </span>
+                      )}
+                      {isSelected && !option.disabled && (
                         <UiIcon
                           name="check"
                           className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0"

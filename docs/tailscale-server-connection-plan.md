@@ -60,10 +60,16 @@ first-class choice and lets an operator pick a machine instead:
   `/devices/:id` (admin only, self-hosted only). Listing is all it does —
   no enrollment, no policy. A 1-hour OAuth access token is exchanged on demand
   and held in memory only; the inventory is cached 30s per credential.
+  The controller's own identity is read through the host channel and cached an
+  hour; a cold or refused read marks nothing and retries in five minutes.
 - **Machine picker** in the form: online first, already-registered machines
   marked, and the notes worth having BEFORE a failed test — offline, incoming
   connections blocked, and native Tailscale SSH owning port 22 (read from the
-  full device record on selection, because the list response omits it).
+  full device record on selection, because the list response omits it). The
+  machine the controller itself runs on is identified by reading the host's own
+  Tailscale state through the host channel (best effort; cached an hour): it is
+  shown as "current", dimmed and not selectable — deploying to the controller
+  goes through the local connection, never SSH.
 - A listed machine is never proof of reachability. The address it hands over
   still goes through `resolveTailnetHost` and the normal SSH credential and
   host-key checks when tested or dialed.

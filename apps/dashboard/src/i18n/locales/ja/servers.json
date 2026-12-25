@@ -1242,6 +1242,9 @@
   },
   "tailscale": {
     "machine": "マシン",
+    "current": "このマシン",
+    "currentChip": "現在",
+    "currentNote": "このマシンでは Openship 自身が動いています。デプロイはローカル接続を使うため、デプロイ先として追加できません。",
     "manual": "アドレスを手動で入力",
     "online": "オンライン",
     "offline": "オフライン",

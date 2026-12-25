@@ -164,6 +164,8 @@ export const TailscaleDeviceSchema = Type.Object({
   sshEnabled: Type.Optional(Type.Boolean()),
   /** A server row in this organization that already dials this machine. */
   registeredServerId: Type.Optional(Type.String()),
+  /** This machine is the controller itself: shown as "current", never offered. */
+  isController: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type TailscaleDevice = Static<typeof TailscaleDeviceSchema>;
 
