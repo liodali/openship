@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  assertSshAuthMethod,
   assertSshDestination,
   assertSshSettings,
   connectionChoiceFor,
+  isTailscaleSshAuth,
   normalizeSshConnectionNetwork,
   sshSettingsForChoice,
+  TAILSCALE_SSH_PORT,
 } from "../src/ssh-options";
 import { isTailnetIp, resolveTailnetHost, SsrfError } from "../src/network/outbound-target";
 
@@ -172,5 +175,38 @@ describe("connection choice mapping", () => {
     for (const choice of ["ssh", "tailscale", "cloudflare"] as const) {
       expect(connectionChoiceFor(sshSettingsForChoice(choice))).toBe(choice);
     }
+  });
+});
+
+describe("Tailscale SSH authentication", () => {
+  const tailscale = { sshHost: "host.tailnet-name.ts.net", sshAuthMethod: "tailscale", connectionNetwork: "tailscale" };
+
+  it("is the tailnet's own SSH, so it is exactly a Tailscale connection on port 22", () => {
+    expect(isTailscaleSshAuth("tailscale")).toBe(true);
+    expect(TAILSCALE_SSH_PORT).toBe(22);
+    expect(() => assertSshAuthMethod(tailscale)).not.toThrow();
+    expect(() => assertSshAuthMethod({ ...tailscale, sshPort: 22 })).not.toThrow();
+    // The same rules run through the shared settings check used when saving.
+    expect(() => assertSshSettings({ ...tailscale, sshUser: "rocky" })).not.toThrow();
+  });
+
+  it("refuses the settings that would misdescribe the connection", () => {
+    expect(() => assertSshAuthMethod({ ...tailscale, connectionNetwork: undefined }))
+      .toThrow(/only available on a Tailscale connection/);
+    expect(() => assertSshAuthMethod({ ...tailscale, connectionNetwork: "default" }))
+      .toThrow(/only available on a Tailscale connection/);
+    expect(() => assertSshAuthMethod({ ...tailscale, sshPort: 1234 })).toThrow(/listens on port 22/);
+    expect(() => assertSshAuthMethod({ ...tailscale, sshTransport: "cloudflare" })).toThrow(/without Cloudflare Access or a jump host/);
+    expect(() => assertSshAuthMethod({ ...tailscale, sshJumpHost: "bastion.example.com" })).toThrow(/without Cloudflare Access or a jump host/);
+  });
+
+  it("leaves every other authentication method exactly as it was", () => {
+    // An ordinary server on any port, and any non-Tailscale port on a tailnet
+    // address with a key — the rules above are about Tailscale SSH only.
+    expect(() => assertSshAuthMethod({ sshAuthMethod: "password", sshPort: 2222 })).not.toThrow();
+    expect(() => assertSshAuthMethod({ sshAuthMethod: "key", connectionNetwork: "tailscale", sshPort: 1234 })).not.toThrow();
+    expect(() => assertSshAuthMethod({ sshAuthMethod: "agent", sshPort: 2222 })).not.toThrow();
+    expect(() => assertSshAuthMethod({})).not.toThrow();
+    expect(isTailscaleSshAuth(undefined)).toBe(false);
   });
 });
