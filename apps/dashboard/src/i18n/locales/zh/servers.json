@@ -1233,13 +1233,28 @@
     "direct": "直接 SSH",
     "hostname": "Access 主机名",
     "help": "使用 Cloudflare Access 主机名和服务器的 SSH 凭据。在运行 OpenShip 的机器上登录 Cloudflare。Windows 桌面应用已包含所需客户端；其他安装环境需要 cloudflared。",
-    "openAccess": "打开 Cloudflare Access"
-  },
-  "connectionNetwork": {
-    "label": "网络",
-    "default": "直接网络",
+    "openAccess": "打开 Cloudflare Access",
     "tailscale": "Tailscale",
-    "help": "通过 Tailscale 连接服务器：输入其 tailnet 地址（100.64.0.0/10 或 MagicDNS 名称）和常用的 SSH 凭据。控制主机必须已加入 tailnet。不使用端口 22 上的 Tailscale 原生 SSH。"
+    "tailscaleHelp": "通过 Tailscale 连接服务器：输入其 tailnet 地址（100.64.0.0/10 或 MagicDNS 名称）和常用的 SSH 凭据。控制主机必须已加入 tailnet。不使用端口 22 上的 Tailscale 原生 SSH。"
+  },
+  "tailscale": {
+    "machine": "机器",
+    "manual": "手动输入地址",
+    "online": "在线",
+    "offline": "离线",
+    "registered": "已连接",
+    "registeredNote": "这台机器已作为服务器连接。再次添加会创建第二条服务器记录。",
+    "offlineNote": "这台机器处于离线状态。测试连接前，请确认其上正在运行 Tailscale。",
+    "blocksIncomingNote": "这台机器阻止入站 Tailscale 连接。请先在其 Tailscale 设置中允许。",
+    "sshEnabledNote": "这台机器已启用 Tailscale SSH，它会响应端口 22。请使用其常规 SSH 服务器的端口，否则连接测试会失败。",
+    "connectTitle": "连接你的 Tailscale 账户",
+    "connectBody": "从你的 tailnet 中选择一台机器，而无需输入地址。Openship 只列出设备，绝不会更改你的 tailnet。",
+    "connectAction": "连接 Tailscale 账户",
+    "noPermission": "请组织管理员连接 Tailscale 账户，或在上方输入 tailnet 地址。",
+    "orManual": "你也可以在上方输入 tailnet 地址。",
+    "loadFailed": "无法加载你 tailnet 中的机器。",
+    "retry": "重试",
+    "empty": "这个 tailnet 中还没有机器。"
   },
   "acquire": {
     "connected": {

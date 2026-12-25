@@ -36,6 +36,7 @@ import { checkCloudflareZoneAccess, CloudflareApiError } from "../../lib/cloudfl
 import { checkCloudflareR2Access } from "../backup-destinations/cloudflare/r2";
 import { cloudflareBilling } from "../billing/cloudflare/billing";
 import { safeFetch, type SafeFetchOptions, type SafeFetchResponse } from "../../lib/safe-fetch";
+import { listTailnetDevices, normalizeTailnetId, tailscaleAuth, TailscaleApiError } from "../../lib/tailscale-api";
 import { readRegistryToken, trustedRegistryRealm } from "../../lib/registry-auth";
 import { verifyProviderAccess, type MigrationProvider } from "./provider-api";
 import { accountEmail, cloudflareUserEmail } from "./account-identity";
@@ -450,6 +451,32 @@ const VERIFIERS: Record<string, Verifier> = {
   "docker-registry": verifyDockerRegistry,
   cloudflare: verifyCloudflare,
   digitalocean: verifyDigitalOcean,
+  tailscale: async ({ publicFields, secrets }) => {
+    // Verified by doing the one thing this credential is for: listing the
+    // tailnet's devices. Nothing is written, enrolled or changed.
+    const auth = tailscaleAuth(publicFields, secrets);
+    if (!auth) return { ok: false, reason: "Enter an OAuth client or an API access token." };
+    let tailnet: string;
+    try {
+      tailnet = normalizeTailnetId(publicFields.tailnet);
+    } catch {
+      return { ok: false, reason: "Enter the tailnet ID from the Tailscale admin console, or - for the tailnet that owns the credential." };
+    }
+    try {
+      await listTailnetDevices(auth, tailnet);
+      return { ok: true };
+    } catch (error) {
+      // diagnostics-ignore: the verdict below is the sanitized reason; a raw provider error may echo the credential.
+      if (error instanceof TailscaleApiError) {
+        // A rejected credential or an unknown tailnet is the operator's to fix
+        // and marks the connection invalid; an unreachable API proves nothing.
+        return error.credentialRejected
+          ? { ok: false, reason: error.operatorReason }
+          : { ok: false, reason: error.operatorReason, credentialRejected: false };
+      }
+      return { ok: false, reason: "Tailscale could not verify this connection. Check the tailnet ID and credential.", credentialRejected: false };
+    }
+  },
   ...Object.fromEntries(
     (["railway", "vercel"] as const).map((provider) => [
       provider,

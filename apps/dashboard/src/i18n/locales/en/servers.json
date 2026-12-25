@@ -1246,13 +1246,28 @@
     "direct": "Direct SSH",
     "hostname": "Access hostname",
     "help": "Use your Cloudflare Access hostname and your server’s SSH credentials. Complete Cloudflare sign-in on the machine running OpenShip. Windows desktop includes the required client; other installations need cloudflared.",
-    "openAccess": "Open Cloudflare Access"
-  },
-  "connectionNetwork": {
-    "label": "Network",
-    "default": "Direct network",
+    "openAccess": "Open Cloudflare Access",
     "tailscale": "Tailscale",
-    "help": "Reach the server over Tailscale: enter its tailnet address (100.64.0.0/10 or a MagicDNS name) with its normal SSH credentials. The controller host must be joined to the tailnet. Native Tailscale SSH on port 22 is not used."
+    "tailscaleHelp": "Reach the server over Tailscale: enter its tailnet address (100.64.0.0/10 or a MagicDNS name) with its normal SSH credentials. The controller host must be joined to the tailnet. Native Tailscale SSH on port 22 is not used."
+  },
+  "tailscale": {
+    "machine": "Machine",
+    "manual": "Enter the address manually",
+    "online": "Online",
+    "offline": "Offline",
+    "registered": "Already connected",
+    "registeredNote": "This machine is already connected as a server. Adding it again creates a second server entry.",
+    "offlineNote": "This machine is offline. Check that Tailscale is running on it before testing the connection.",
+    "blocksIncomingNote": "This machine blocks incoming Tailscale connections. Allow them in its Tailscale settings first.",
+    "sshEnabledNote": "Tailscale SSH is enabled on this machine and answers port 22. Use the port of its ordinary SSH server, or the connection test will fail.",
+    "connectTitle": "Connect your Tailscale account",
+    "connectBody": "Pick a machine from your tailnet instead of typing its address. Openship only lists devices and never changes your tailnet.",
+    "connectAction": "Connect Tailscale account",
+    "noPermission": "Ask an organization administrator to connect the Tailscale account, or enter the tailnet address above.",
+    "orManual": "You can also enter the tailnet address above.",
+    "loadFailed": "Could not load the machines in your tailnet.",
+    "retry": "Retry",
+    "empty": "This tailnet has no machines yet."
   },
   "managedControls": {
     "retry": "Refresh status",

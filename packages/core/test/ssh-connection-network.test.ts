@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertSshDestination,
   assertSshSettings,
+  connectionChoiceFor,
   normalizeSshConnectionNetwork,
+  sshSettingsForChoice,
 } from "../src/ssh-options";
 import { isTailnetIp, resolveTailnetHost, SsrfError } from "../src/network/outbound-target";
 
@@ -152,5 +154,23 @@ describe("resolveTailnetHost", () => {
     await expect(
       resolveTailnetHost("slow.tailnet-name.ts.net", controller.signal),
     ).rejects.toThrow();
+  });
+});
+
+describe("connection choice mapping", () => {
+  it("maps each offered choice to exactly one transport and network", () => {
+    expect(sshSettingsForChoice("ssh")).toEqual({ sshTransport: "direct", connectionNetwork: "default" });
+    expect(sshSettingsForChoice("tailscale")).toEqual({ sshTransport: "direct", connectionNetwork: "tailscale" });
+    expect(sshSettingsForChoice("cloudflare")).toEqual({ sshTransport: "cloudflare", connectionNetwork: "default" });
+  });
+  it("reads a saved row back to the same choice, including rows saved before the field existed", () => {
+    expect(connectionChoiceFor({})).toBe("ssh");
+    expect(connectionChoiceFor({ sshTransport: "direct", connectionNetwork: "tailscale" })).toBe("tailscale");
+    expect(connectionChoiceFor({ sshTransport: "cloudflare", connectionNetwork: "default" })).toBe("cloudflare");
+  });
+  it("round-trips, so a form and an editor cannot disagree about a saved server", () => {
+    for (const choice of ["ssh", "tailscale", "cloudflare"] as const) {
+      expect(connectionChoiceFor(sshSettingsForChoice(choice))).toBe(choice);
+    }
   });
 });

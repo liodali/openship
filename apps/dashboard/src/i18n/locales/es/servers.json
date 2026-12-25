@@ -1233,13 +1233,28 @@
     "direct": "SSH directo",
     "hostname": "Nombre de host de Access",
     "help": "Usa tu nombre de host de Cloudflare Access y las credenciales SSH del servidor. Inicia sesión en Cloudflare en el equipo que ejecuta OpenShip. La aplicación de Windows incluye el cliente; las demás instalaciones necesitan cloudflared.",
-    "openAccess": "Abrir Cloudflare Access"
-  },
-  "connectionNetwork": {
-    "label": "Red",
-    "default": "Red directa",
+    "openAccess": "Abrir Cloudflare Access",
     "tailscale": "Tailscale",
-    "help": "Llega al servidor a través de Tailscale: introduce su dirección tailnet (100.64.0.0/10 o un nombre MagicDNS) con sus credenciales SSH normales. El host del controlador debe estar unido a la tailnet. No se usa el SSH nativo de Tailscale en el puerto 22."
+    "tailscaleHelp": "Llega al servidor a través de Tailscale: introduce su dirección tailnet (100.64.0.0/10 o un nombre MagicDNS) con sus credenciales SSH normales. El host del controlador debe estar unido a la tailnet. No se usa el SSH nativo de Tailscale en el puerto 22."
+  },
+  "tailscale": {
+    "machine": "Máquina",
+    "manual": "Introducir la dirección manualmente",
+    "online": "En línea",
+    "offline": "Sin conexión",
+    "registered": "Ya conectada",
+    "registeredNote": "Esta máquina ya está conectada como servidor. Añadirla de nuevo crea una segunda entrada de servidor.",
+    "offlineNote": "Esta máquina está sin conexión. Comprueba que Tailscale se esté ejecutando en ella antes de probar la conexión.",
+    "blocksIncomingNote": "Esta máquina bloquea las conexiones entrantes de Tailscale. Permítelas primero en sus ajustes de Tailscale.",
+    "sshEnabledNote": "Tailscale SSH está habilitado en esta máquina y responde en el puerto 22. Usa el puerto de su servidor SSH normal o la prueba de conexión fallará.",
+    "connectTitle": "Conecta tu cuenta de Tailscale",
+    "connectBody": "Elige una máquina de tu tailnet en lugar de escribir su dirección. Openship solo lista dispositivos y nunca cambia tu tailnet.",
+    "connectAction": "Conectar cuenta de Tailscale",
+    "noPermission": "Pide a un administrador de la organización que conecte la cuenta de Tailscale, o introduce la dirección tailnet arriba.",
+    "orManual": "También puedes introducir la dirección tailnet arriba.",
+    "loadFailed": "No se pudieron cargar las máquinas de tu tailnet.",
+    "retry": "Reintentar",
+    "empty": "Esta tailnet todavía no tiene máquinas."
   },
   "acquire": {
     "connected": {

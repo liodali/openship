@@ -10,6 +10,7 @@ import { validateSshPayload } from "@repo/onboarding";
 import type { SshPayload } from "@repo/onboarding";
 import type { StepProps } from "./step-props";
 import { SshTransportField } from "@/components/servers/ssh-transport-field";
+import { connectionChoiceFor, sshSettingsForChoice } from "@repo/core";
 
 /* ── Inline SVGs matching old design ── */
 
@@ -156,8 +157,9 @@ export function SshStep({ state, onUpdate, onNext, onBack }: StepProps) {
         </div>
 
         <div className="ob-form-group">
-          <SshTransportField value={sshTransport} disabled={testing} onChange={(value) => {
-            setSshTransport(value);
+          {/* No Tailscale here: the first-run wizard runs before any account can be connected. */}
+          <SshTransportField offerTailscale={false} value={connectionChoiceFor({ sshTransport })} disabled={testing} onChange={(value) => {
+            setSshTransport(sshSettingsForChoice(value).sshTransport);
             if (value === "cloudflare") setJumpHost("");
             setTestOk(false);
             setError(null);
