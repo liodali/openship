@@ -35,6 +35,44 @@ enrolled. Verified live:
 - Diagnostics reuse existing codes (`unreachable`, auth failures) per the
   plan's "use existing equivalent codes where available".
 
+### Shipped in fork.2
+
+`2.1.2-fork.2` — connection-only MVP, released and deployed; the additive
+field proved compatible with the OpenTofu provider (`plan` → no changes).
+
+### Next slice: account connection + machine picker
+
+The fork.2 form offered Tailscale only as a "Network" sub-option under Direct
+SSH and still required typing a tailnet address. This slice makes Tailscale a
+first-class choice and lets an operator pick a machine instead:
+
+- **Connection selector** offers SSH / Tailscale / Cloudflare Access. The
+  choice maps to the stored transport + network pair in ONE place
+  (`sshSettingsForChoice` / `connectionChoiceFor` in core), so a form, an
+  editor and a list row cannot disagree. The first-run wizard does not offer
+  Tailscale: it runs before any account can be connected.
+- **`tailscale` credential** in the shared credential registry — a new
+  `network` capability, deliberately not `server` (that means an account that
+  can provision VMs). One way in: an OAuth client (recommended: never expires,
+  scoped to device reads) or a personal API access token. The client secret
+  and token sit in the existing encrypted envelope; no migration.
+- **Read-only tailnet inventory**: `GET /system/tailscale/devices` and
+  `/devices/:id` (admin only, self-hosted only). Listing is all it does —
+  no enrollment, no policy. A 1-hour OAuth access token is exchanged on demand
+  and held in memory only; the inventory is cached 30s per credential.
+- **Machine picker** in the form: online first, already-registered machines
+  marked, and the notes worth having BEFORE a failed test — offline, incoming
+  connections blocked, and native Tailscale SSH owning port 22 (read from the
+  full device record on selection, because the list response omits it).
+- A listed machine is never proof of reachability. The address it hands over
+  still goes through `resolveTailnetHost` and the normal SSH credential and
+  host-key checks when tested or dialed.
+
+Native Tailscale SSH stays out: the API container has no Tailscale inside it by
+design, and the controller's own health check flags SELinux as possibly
+breaking it. Assisted enrollment (phase 4) and provider-created destinations
+(phase 5) remain separate slices.
+
 
 ## 1. Objective
 
