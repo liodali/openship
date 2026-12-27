@@ -69,3 +69,8 @@ next-env.d.ts
 
 # Local review screenshots and generated previews (not product assets)
 /artifacts/
+
+# Internal working notes — kept local, never published
+/docs/*.md
+/openship-*-brief.md
+/openship-tls-fork4-*.md
