@@ -277,13 +277,24 @@ describe("Pulumi S3 state backend", () => {
     expect(res.status).toBe(403);
   });
 
-  it("fails closed when no master secret is configured", async () => {
-    vi.stubEnv("BETTER_AUTH_SECRET", "");
+  it.each([
+    ["unset (never configured)", undefined],
+    ["empty string", ""],
+    ["whitespace-only", "   "],
+  ] as const)("fails closed when BETTER_AUTH_SECRET is %s", async (_label, value) => {
+    vi.stubEnv("BETTER_AUTH_SECRET", value);
     const res = await credentialEndpoints.request(`/projects/${PROJECT}/pulumi-state-credentials`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: "no-master" }),
     });
+    expect(res.status).toBe(503);
+    await expect(res.text()).resolves.toContain("master secret");
+  });
+
+  it("the state backend refuses requests while the master secret is unconfigured", async () => {
+    vi.stubEnv("BETTER_AUTH_SECRET", undefined);
+    const res = await pulumiS3Routes.request("/openship/.pulumi/meta.yaml");
     expect(res.status).toBe(503);
     await expect(res.text()).resolves.toContain("master secret");
   });

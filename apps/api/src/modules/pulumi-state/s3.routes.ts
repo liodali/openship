@@ -18,9 +18,9 @@
 
 import { createHash } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { createEncryption, DEFAULT_ENCRYPTION_SECRET } from "@repo/db/encryption";
+import { createEncryption } from "@repo/db/encryption";
 import { repos } from "@repo/db";
-import { accessKeyIdOf, masterSecretConfigured, verifySigV4 } from "./sigv4";
+import { accessKeyIdOf, masterSecret, masterSecretConfigured, verifySigV4 } from "./sigv4";
 
 export const pulumiS3Routes = new Hono();
 
@@ -74,10 +74,17 @@ pulumiS3Routes.all("*", async (c) => {
 
   // Candidates: the ACTIVE credentials only. Revoked, expired or deleted ones
   // are absent from this list — the next request fails closed.
-  const cipher = createEncryption(process.env.BETTER_AUTH_SECRET ?? DEFAULT_ENCRYPTION_SECRET);
-  const candidates = (await repos.pulumiStateCredential.listActive(projectId)).map((row) =>
-    cipher.decrypt(row.encryptedSecret),
-  );
+  const cipher = createEncryption(masterSecret());
+  const candidates: string[] = [];
+  for (const row of await repos.pulumiStateCredential.listActive(projectId)) {
+    // A row that no longer decrypts (rotated master secret) is skipped, not
+    // fatal — authentication simply stays closed for that credential.
+    try {
+      candidates.push(cipher.decrypt(row.encryptedSecret));
+    } catch {
+      // skip undecryptable credential
+    }
+  }
 
   const auth = verifySigV4(
     {

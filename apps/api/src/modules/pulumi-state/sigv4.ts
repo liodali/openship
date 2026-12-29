@@ -2,16 +2,22 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { DEFAULT_ENCRYPTION_SECRET } from "@repo/db/encryption";
 
 /**
- * The instance master secret. Same source the platform's encryption helpers
- * use — a missing configuration is a hard configuration error: the backend
- * must fail closed, never verify against an empty secret.
+ * The RESOLVED master secret — the explicitly configured value when present,
+ * the development default otherwise. Encryption/decryption always use this,
+ * so a credential issued under one configuration stays verifiable under it.
+ *
+ * Configuration CHECKS must use masterSecretConfigured(), which looks at the
+ * explicitly configured value only: an unconfigured instance must never mint
+ * credentials encrypted under the development default.
  */
 export function masterSecret(): string {
   return process.env.BETTER_AUTH_SECRET ?? DEFAULT_ENCRYPTION_SECRET;
 }
 
+/** True only when the master secret is EXPLICITLY configured: set and non-empty. */
 export function masterSecretConfigured(): boolean {
-  return masterSecret().trim().length > 0;
+  const configured = process.env.BETTER_AUTH_SECRET;
+  return typeof configured === "string" && configured.trim().length > 0;
 }
 
 export interface SigV4Request {
