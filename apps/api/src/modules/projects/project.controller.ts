@@ -912,15 +912,18 @@ export async function createPulumiStateCredential(c: Context) {
     return c.json({ error: "State backend unavailable: no master secret configured" }, 503);
   }
 
-  const body = (await c.req.json().catch(() => ({}))) as { name?: string; expiresInDays?: number };
+  // The route validates this against CreatePulumiStateCredentialBody — an
+  // invalid expiry never reaches here, so it can never silently become
+  // "does not expire".
+  const body = (await c.req.json().catch(() => ({}))) as {
+    name?: string;
+    expiresInDays?: number;
+  };
   const name = (body.name ?? "").trim() || `pulumi-ci-${globalThis.crypto.randomUUID().slice(0, 8)}`;
-  const expiresInDays =
-    Number.isInteger(body.expiresInDays) && (body.expiresInDays as number) > 0
-      ? (body.expiresInDays as number)
+  const expiresAt =
+    typeof body.expiresInDays === "number"
+      ? new Date(Date.now() + body.expiresInDays * 24 * 60 * 60 * 1000)
       : null;
-  const expiresAt = expiresInDays
-    ? new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000)
-    : null;
 
   // A random, single-use-displayed secret. Hash identifies it; the instance
   // cipher stores the SigV4-verifiable copy.

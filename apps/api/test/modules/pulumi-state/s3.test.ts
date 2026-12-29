@@ -87,12 +87,20 @@ vi.mock(import("@repo/db"), async (importOriginal) => {
 
 // The projects credential endpoints live behind the full auth stack; the test
 // wires their controllers onto a bare Hono app to exercise the logic directly.
+// The POST mirrors the real router's schema gate (400 on invalid bodies).
 import * as projectCtrl from "../../../src/modules/projects/project.controller";
+import { CreatePulumiStateCredentialBody } from "@repo/contracts";
+import { Value } from "@sinclair/typebox/value";
 const credentialEndpoints = new Hono();
 credentialEndpoints.get("/projects/:id/pulumi-state-credentials", (c) =>
   projectCtrl.listPulumiStateCredentials(c));
-credentialEndpoints.post("/projects/:id/pulumi-state-credentials", (c) =>
-  projectCtrl.createPulumiStateCredential(c));
+credentialEndpoints.post("/projects/:id/pulumi-state-credentials", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!Value.Check(CreatePulumiStateCredentialBody, body)) {
+    return c.json({ error: "Invalid request body" }, 400);
+  }
+  return projectCtrl.createPulumiStateCredential(c);
+});
 credentialEndpoints.delete("/projects/:id/pulumi-state-credentials/:credentialId", (c) =>
   projectCtrl.revokePulumiStateCredential(c));
 
@@ -298,4 +306,45 @@ describe("Pulumi S3 state backend", () => {
     expect(res.status).toBe(503);
     await expect(res.text()).resolves.toContain("master secret");
   });
+  it.each([
+    ['string expiry {"expiresInDays":"7"}', { name: "x", expiresInDays: "7" }],
+    ["zero expiry", { name: "x", expiresInDays: 0 }],
+    ["negative expiry", { name: "x", expiresInDays: -5 }],
+    ["expiry beyond a year", { name: "x", expiresInDays: 400 }],
+    ["non-string name", { name: 42 }],
+    ["empty name", { name: "" }],
+  ])("rejects invalid credential bodies with 400: %s", async (_label, body) => {
+    const res = await credentialEndpoints.request(`/projects/${PROJECT}/pulumi-state-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("honors a valid expiry (30 days)", async () => {
+    const res = await credentialEndpoints.request(`/projects/${PROJECT}/pulumi-state-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "monthly", expiresInDays: 30 }),
+    });
+    expect(res.status).toBe(201);
+    const data = (await res.json()).data;
+    expect(data.expiresAt).not.toBeNull();
+    const expires = new Date(data.expiresAt).getTime();
+    expect(expires).toBeGreaterThan(Date.now() + 29 * 24 * 60 * 60 * 1000);
+    expect(expires).toBeLessThanOrEqual(Date.now() + 31 * 24 * 60 * 60 * 1000);
+  });
+
+  it("absent expiry creates an explicitly non-expiring credential", async () => {
+    const res = await credentialEndpoints.request(`/projects/${PROJECT}/pulumi-state-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "forever" }),
+    });
+    expect(res.status).toBe(201);
+    const data = (await res.json()).data;
+    expect(data.expiresAt).toBeNull();
+  });
+
 });

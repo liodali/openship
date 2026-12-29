@@ -13,8 +13,7 @@
  */
 
 import { Hono } from "hono";
-import {
-  UpdateProjectEdgePagesSchema,
+import { CreatePulumiStateCredentialBody, UpdateProjectEdgePagesSchema,
   WebhookPageInputSchema,
   RecentServerLogsInputSchema,
   ListProjectsSchema,
@@ -49,7 +48,7 @@ import {
   SetOptionsBody,
   CreateIncomingWebhookBody,
   UpdateIncomingWebhookBody,
-} from "@repo/contracts";
+ } from "@repo/contracts";
 import { bodyLimit } from "hono/body-limit";
 import { secureRouter } from "../../lib/secure-router";
 import * as ctrl from "./project.controller";
@@ -391,6 +390,9 @@ r.post(
   {
     tag: "project:write",
     auditHandledByOperation: true,
+    // Schema-validated: an invalid expiry ({"expiresInDays":"7"}) is a 400,
+    // never a silently non-expiring credential.
+    body: CreatePulumiStateCredentialBody,
     mcpExcluded: "Pulumi state credentials: machine-facing S3 SigV4 keys for one project.",
   },
   ctrl.createPulumiStateCredential,
