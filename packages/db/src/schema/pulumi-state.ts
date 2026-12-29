@@ -41,3 +41,37 @@ export const pulumiStateObject = pgTable(
   },
   (table) => [uniqueIndex("pulumi_state_objects_project_key_uq").on(table.projectId, table.key)],
 );
+
+/**
+ * Issued Pulumi state credentials — the SigV4 secrets a Pulumi operator uses
+ * for ONE project's state backend (docs/pulumi-integration-plan.md §10).
+ *
+ * Each row is revocable and expirable: the wire layer verifies a request only
+ * against ACTIVE rows for the project, so revoking (or expiry passing) makes
+ * the next request fail closed. The raw secret is returned exactly once at
+ * mint; it is stored both hashed (identity) and encrypted (the AES-256-GCM
+ * instance cipher) — the encrypted form is what SigV4 verification decrypts.
+ */
+export const pulumiStateCredential = pgTable(
+  "pulumi_state_credentials",
+  {
+    id: text("id").primaryKey(), // "psc_..."
+    projectId: text("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+
+    name: text("name").notNull(),
+
+    /** sha256 hex of the raw secret — identifies without revealing. */
+    secretHash: text("secret_hash").notNull(),
+    /** "enc1:…" — the raw secret under the instance cipher, decrypted for SigV4 checks. */
+    encryptedSecret: text("encrypted_secret").notNull(),
+
+    /** null = does not expire. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("pulumi_state_credentials_project_name_uq").on(table.projectId, table.name)],
+);

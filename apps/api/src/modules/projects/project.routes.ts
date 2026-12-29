@@ -381,11 +381,29 @@ r.get(
   "/:id/pulumi-state-credentials",
   {
     tag: "project:write",
-    // Machine-facing credential reveal for the Pulumi state backend — never a
-    // dashboard or agent operation (docs/pulumi-integration-plan.md §10).
-    mcpExcluded: "Pulumi state credentials: derived per-project S3 keys, spoken by the Pulumi CLI only.",
+    mcpExcluded: "Pulumi state credentials: machine-facing S3 SigV4 keys for one project.",
   },
-  ctrl.pulumiStateCredentials,
+  ctrl.listPulumiStateCredentials,
+);
+
+r.post(
+  "/:id/pulumi-state-credentials",
+  {
+    tag: "project:write",
+    auditHandledByOperation: true,
+    mcpExcluded: "Pulumi state credentials: machine-facing S3 SigV4 keys for one project.",
+  },
+  ctrl.createPulumiStateCredential,
+);
+
+r.delete(
+  "/:id/pulumi-state-credentials/:credentialId",
+  {
+    tag: "project:write",
+    auditHandledByOperation: true,
+    mcpExcluded: "Pulumi state credentials: machine-facing S3 SigV4 keys for one project.",
+  },
+  ctrl.revokePulumiStateCredential,
 );
 r.patch(
   "/:id",

@@ -27,6 +27,7 @@ import { createCloudCustomerEmailRepo } from "./cloud-customer-email.repo";
 import { createRateLimitRepo } from "./rate-limit.repo";
 import { createTofuStateRepo } from "./tofu-state.repo";
 import { createPulumiStateRepo } from "./pulumi-state.repo";
+import { createPulumiStateCredentialRepo } from "./pulumi-state-credential.repo";
 export { createCloudCustomerEmailRepo, type CloudCustomerEmailRepo, type CustomerEmail, type CustomerEmailInput, type CustomerPaymentEmail, type CustomerCancellationEmail } from "./cloud-customer-email.repo";
 import { createCloudWorkspaceRepo } from "./cloud-workspace.repo";
 export { createCloudWorkspaceRepo, type CloudWorkspace } from "./cloud-workspace.repo";
@@ -536,6 +537,7 @@ export function createRepositories(db: Database, encryption: ConfigurationEncryp
     rateLimit: createRateLimitRepo(db),
     tofuState: createTofuStateRepo(db),
     pulumiState: createPulumiStateRepo(db),
+    pulumiStateCredential: createPulumiStateCredentialRepo(db),
   } as const;
 }
 

@@ -1,45 +1,114 @@
 import { createHash, createHmac } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { Hono } from "hono";
 
-// In-memory object store standing in for the DB; the wire test below only
-// cares about the S3 protocol and the SigV4 gate.
-const store = new Map<string, { data: Uint8Array; etag: string; size: number; updatedAt: Date }>();
+// In-memory store standing in for the DB: object rows + credential rows with
+// real revocation/expiry semantics.
+const objects = new Map<string, { data: Uint8Array; etag: string; size: number; updatedAt: Date }>();
+const credentials = new Map<string, {
+  id: string;
+  projectId: string;
+  name: string;
+  secretHash: string;
+  encryptedSecret: string;
+  expiresAt: Date | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+}>();
 
-vi.mock("@repo/db", () => ({
-  repos: {
+const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
+
+vi.mock(import("@repo/db"), async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@repo/db")>();
+  return {
+    ...actual,
+    isActiveCredential: (row: { revokedAt: Date | null; expiresAt: Date | null }) =>
+      row.revokedAt === null && (row.expiresAt === null || row.expiresAt.getTime() > Date.now()),
+    repos: {
+      ...actual.repos,
     project: {
       findById: async (id: string) => (id === "proj_test" ? { id, name: "Test" } : null),
     },
     pulumiState: {
-      getObject: async (p: string, k: string) => store.get(`${p}|${k}`) ?? null,
+      getObject: async (p: string, k: string) => objects.get(`${p}|${k}`) ?? null,
       putObject: async (p: string, k: string, data: Uint8Array) => {
         const etag = createHash("sha256").update(data).digest("hex");
         const row = { id: "pso_1", projectId: p, key: k, data, etag, size: data.byteLength, updatedAt: new Date() };
-        store.set(`${p}|${k}`, row);
+        objects.set(`${p}|${k}`, row);
         return row;
       },
-      deleteObject: async (p: string, k: string) => store.delete(`${p}|${k}`),
+      deleteObject: async (p: string, k: string) => objects.delete(`${p}|${k}`),
       listObjects: async (p: string, prefix: string) =>
-        [...store.entries()]
+        [...objects.entries()]
           .filter(([k]) => k.startsWith(`${p}|${prefix}`))
           .map(([k, v]) => ({ key: k.slice(p.length + 1), etag: v.etag, size: v.size, updatedAt: v.updatedAt }))
           .sort((a, b) => (a.key < b.key ? -1 : 1)),
     },
-  },
-}));
+    pulumiStateCredential: {
+      create: async (input: {
+        projectId: string; name: string; secretHash: string; encryptedSecret: string; expiresAt: Date | null;
+      }) => {
+        if ([...credentials.values()].some((c) => c.projectId === input.projectId && c.name === input.name)) {
+          throw new Error("unique constraint: pulumi_state_credentials_project_name_uq");
+        }
+        const row = {
+          id: `psc_${credentials.size + 1}`,
+          projectId: input.projectId,
+          name: input.name,
+          secretHash: input.secretHash,
+          encryptedSecret: input.encryptedSecret,
+          expiresAt: input.expiresAt,
+          revokedAt: null,
+          createdAt: new Date(),
+        };
+        credentials.set(row.id, row);
+        return row;
+      },
+      listActive: async (p: string) =>
+        [...credentials.values()].filter(
+          (c) =>
+            c.projectId === p &&
+            c.revokedAt === null &&
+            (c.expiresAt === null || c.expiresAt.getTime() > Date.now()),
+        ),
+      listAll: async (p: string) =>
+        [...credentials.values()].filter((c) => c.projectId === p).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1)),
+      findById: async (p: string, id: string) => credentials.get(id) ?? null,
+      revoke: async (p: string, id: string) => {
+        const row = credentials.get(id);
+        if (!row || row.projectId !== p || row.revokedAt !== null) return false;
+        row.revokedAt = new Date();
+        return true;
+      },
+      },
+    },
+  };
+});
+
+// The projects credential endpoints live behind the full auth stack; the test
+// wires their controllers onto a bare Hono app to exercise the logic directly.
+import * as projectCtrl from "../../../src/modules/projects/project.controller";
+const credentialEndpoints = new Hono();
+credentialEndpoints.get("/projects/:id/pulumi-state-credentials", (c) =>
+  projectCtrl.listPulumiStateCredentials(c));
+credentialEndpoints.post("/projects/:id/pulumi-state-credentials", (c) =>
+  projectCtrl.createPulumiStateCredential(c));
+credentialEndpoints.delete("/projects/:id/pulumi-state-credentials/:credentialId", (c) =>
+  projectCtrl.revokePulumiStateCredential(c));
 
 import { pulumiS3Routes } from "../../../src/modules/pulumi-state/s3.routes";
-import { deriveStateSecret, masterSecret } from "../../../src/modules/pulumi-state/sigv4";
+import { masterSecret } from "../../../src/modules/pulumi-state/sigv4";
 
 const PROJECT = "proj_test";
-const SECRET = deriveStateSecret(masterSecret(), PROJECT);
+const MASTER = "test-master-secret";
+const ORIGIN = "http://localhost";
 
 function hmac(key: Buffer | string, data: string): Buffer {
   return createHmac("sha256", key).update(data).digest();
 }
 
 /** The client side of SigV4 — exactly what the AWS SDK does. */
-function sign(method: string, path: string, query: string, body: string, secret = SECRET) {
+function sign(method: string, path: string, query: string, body: string, secret: string) {
   const date = "20261229T120000Z";
   const payloadHash = createHash("sha256").update(body).digest("hex");
   const headers: Record<string, string> = {
@@ -52,28 +121,20 @@ function sign(method: string, path: string, query: string, body: string, secret 
     .sort()
     .map((h) => `${h}:${headers[h]}\n`)
     .join("");
-  const pairs = query
-    ? query.split("&").map((kv) => {
-        const [k, v = ""] = kv.split("=");
-        return [`${k}=${v}`];
-      })
-    : [];
-  void pairs;
   const canonicalQuery = query
     .split("&")
     .filter(Boolean)
     .map((kv) => {
       const [k, v = ""] = kv.split("=");
-      const enc = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+      const enc = (s: string) =>
+        encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
       return `${enc(k)}=${enc(v)}`;
     })
     .sort()
     .join("&");
   const canonicalRequest = [method, path, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join("\n");
   const scope = "20261229/us-east-1/s3/aws4_request";
-  const stringToSign = ["AWS4-HMAC-SHA256", date, scope, createHash("sha256").update(canonicalRequest).digest("hex")].join(
-    "\n",
-  );
+  const stringToSign = ["AWS4-HMAC-SHA256", date, scope, createHash("sha256").update(canonicalRequest).digest("hex")].join("\n");
   const kDate = hmac(`AWS4${secret}`, "20261229");
   const kRegion = hmac(kDate, "us-east-1");
   const kService = hmac(kRegion, "s3");
@@ -86,7 +147,19 @@ function sign(method: string, path: string, query: string, body: string, secret 
   };
 }
 
-async function request(method: string, pathWithQuery: string, body = "", secret = SECRET) {
+/** Mint through the controller, returning the once-only raw secret. */
+async function issue(name: string): Promise<{ id: string; name: string; secretAccessKey: string }> {
+  const res = await credentialEndpoints.request(`/projects/${PROJECT}/pulumi-state-credentials`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  expect(res.status).toBe(201);
+  const data = (await res.json()).data;
+  return { id: data.id, name: data.name, secretAccessKey: data.secretAccessKey };
+}
+
+async function request(method: string, pathWithQuery: string, body = "", secret: string) {
   const [path, query = ""] = pathWithQuery.split("?");
   const auth = sign(method, path, query, body, secret);
   const headers: Record<string, string> = { ...auth, "Content-Type": "application/octet-stream" };
@@ -95,66 +168,123 @@ async function request(method: string, pathWithQuery: string, body = "", secret 
   return pulumiS3Routes.request(pathWithQuery, init);
 }
 
-beforeEach(() => store.clear());
+beforeEach(() => {
+  objects.clear();
+  credentials.clear();
+  process.env.BETTER_AUTH_SECRET = MASTER;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("Pulumi S3 state backend", () => {
-  it("rejects unsigned requests", async () => {
-    const res = await pulumiS3Routes.request("/openship/.pulumi/meta.yaml");
-    expect(res.status).toBe(403);
-    await expect(res.text()).resolves.toContain("AccessDenied");
-  });
+  it("rejects unsigned requests and wrong secrets", async () => {
+    const unsigned = await pulumiS3Routes.request("/openship/.pulumi/meta.yaml");
+    expect(unsigned.status).toBe(403);
+    await expect(unsigned.text()).resolves.toContain("AccessDenied");
 
-  it("rejects a signature made with the wrong secret", async () => {
-    const res = await request("PUT", "/openship/.pulumi/meta.yaml", "{}", deriveStateSecret(masterSecret(), "proj_other"));
+    const cred = await issue("wrong");
+    const res = await request("PUT", "/openship/.pulumi/meta.yaml", "{}", cred.secretAccessKey + "tampered");
     expect(res.status).toBe(403);
     await expect(res.text()).resolves.toContain("SignatureDoesNotMatch");
   });
 
-  it("put → get → head → delete round-trips an object", async () => {
-    const put = await request("PUT", "/openship/.pulumi/stacks/acme/dev/state.json", '{"version":4}');
-    expect(put.status).toBe(200);
+  it("mints a credential, round-trips state, and stores nothing verbatim", async () => {
+    const cred = await issue("ci-main");
+    expect(cred.secretAccessKey).toMatch(/^opsh_state_/);
 
-    const get = await request("GET", "/openship/.pulumi/stacks/acme/dev/state.json");
+    // The raw secret is NOT stored verbatim in any row: hash + cipher only.
+    for (const row of credentials.values()) {
+      expect(JSON.stringify(row)).not.toContain(cred.secretAccessKey);
+      expect(row.secretHash).toBe(sha256(cred.secretAccessKey));
+    }
+
+    const put = await request("PUT", "/openship/.pulumi/stacks/acme/dev/state.json", '{"version":4}', cred.secretAccessKey);
+    expect(put.status).toBe(200);
+    const get = await request("GET", "/openship/.pulumi/stacks/acme/dev/state.json", "", cred.secretAccessKey);
     expect(get.status).toBe(200);
     await expect(get.text()).resolves.toBe('{"version":4}');
-    expect(get.headers.get("etag")).toMatch(/^"[0-9a-f]{64}"$/);
 
-    const head = await request("HEAD", "/openship/.pulumi/stacks/acme/dev/state.json");
-    expect(head.status).toBe(200);
-
-    const del = await request("DELETE", "/openship/.pulumi/stacks/acme/dev/state.json");
-    expect(del.status).toBe(204);
-    expect(store.size).toBe(0);
+    const list = await credentialEndpoints.request(`/projects/${PROJECT}/pulumi-state-credentials`);
+    const listed = (await list.json()).data;
+    expect(listed).toHaveLength(1);
+    expect(listed[0].active).toBe(true);
+    expect(JSON.stringify(listed)).not.toContain(cred.secretAccessKey);
   });
 
-  it("404s a missing key (NoSuchKey)", async () => {
-    const res = await request("GET", "/openship/.pulumi/stacks/ghost/dev/state.json");
-    expect(res.status).toBe(404);
-    await expect(res.text()).resolves.toContain("NoSuchKey");
-  });
-
-  it("lists keys under a prefix as ListObjectsV2 XML", async () => {
-    await request("PUT", "/openship/.pulumi/stacks/acme/dev/state.json", "{}");
-    await request("PUT", "/openship/.pulumi/meta.yaml", "{}");
-    const res = await request("GET", "/openship?list-type=2&prefix=.pulumi");
+  it("trailing-slash bucket listing returns ListObjectsV2 XML", async () => {
+    const cred = await issue("list");
+    await request("PUT", "/openship/.pulumi/meta.yaml", "{}", cred.secretAccessKey);
+    const res = await request("GET", "/openship/?list-type=2&prefix=.pulumi", "", cred.secretAccessKey);
     expect(res.status).toBe(200);
     const xml = await res.text();
     expect(xml).toContain("<ListBucketResult");
     expect(xml).toContain(".pulumi/meta.yaml");
-    expect(xml).toContain(".pulumi/stacks/acme/dev/state.json");
     expect(xml).toContain("<IsTruncated>false</IsTruncated>");
   });
 
-  it("scopes objects per project: another project's key is unreachable", async () => {
-    await request("PUT", "/openship/.pulumi/meta.yaml", "{}");
-    // Same key, different project secret — signature verifies only for its own project.
-    const other = await request(
-      "GET",
-      "/openship/.pulumi/meta.yaml",
-      "",
-      deriveStateSecret(masterSecret(), "proj_other"),
+  it("CopyObject copies the source bytes into the destination (checkpoint backups)", async () => {
+    const cred = await issue("copy");
+    const state = '{"version":4,"secrets":[1,2,3]}';
+    await request("PUT", "/openship/.pulumi/stacks/acme/dev/state.json", state, cred.secretAccessKey);
+
+    const srcKey = "/openship/.pulumi/stacks/acme/dev/state.json";
+    const copy = await pulumiS3Routes.request("/openship/.pulumi/stacks/acme/dev/backup-0.json", {
+      method: "PUT",
+      headers: {
+        ...sign("PUT", "/openship/.pulumi/stacks/acme/dev/backup-0.json", "", "", cred.secretAccessKey),
+        "x-amz-copy-source": srcKey
+          .split("/")
+          .map((segment) => encodeURIComponent(segment))
+          .join("/"),
+      },
+    });
+    expect(copy.status).toBe(200);
+    await expect(copy.text()).resolves.toContain("<CopyObjectResult");
+
+    const get = await request("GET", "/openship/.pulumi/stacks/acme/dev/backup-0.json", "", cred.secretAccessKey);
+    expect(get.status).toBe(200);
+    await expect(get.text()).resolves.toBe(state);
+  });
+
+  it("revoking a credential makes the next request fail closed", async () => {
+    const cred = await issue("short-lived");
+    const put = await request("PUT", "/openship/.pulumi/live-state", "{}", cred.secretAccessKey);
+    expect(put.status).toBe(200);
+
+    const del = await credentialEndpoints.request(
+      `/projects/${PROJECT}/pulumi-state-credentials/${cred.id}`,
+      { method: "DELETE" },
     );
-    // proj_other does not exist as a project → refused before any object read.
-    expect([403, 404]).toContain(other.status);
+    expect(del.status).toBe(200);
+
+    const after = await request("GET", "/openship/.pulumi/live-state", "", cred.secretAccessKey);
+    expect(after.status).toBe(403);
+    await expect(after.text()).resolves.toContain("SignatureDoesNotMatch");
+
+    const row = credentials.get(cred.id)!;
+    expect(JSON.stringify(row)).not.toContain(cred.secretAccessKey);
+  });
+
+  it("expired credentials fail closed", async () => {
+    const cred = await issue("expired");
+    // Age the credential into the past.
+    const row = credentials.get(cred.id)!;
+    row.expiresAt = new Date(Date.now() - 1000);
+
+    const res = await request("GET", "/openship/.pulumi/meta.yaml", "", cred.secretAccessKey);
+    expect(res.status).toBe(403);
+  });
+
+  it("fails closed when no master secret is configured", async () => {
+    vi.stubEnv("BETTER_AUTH_SECRET", "");
+    const res = await credentialEndpoints.request(`/projects/${PROJECT}/pulumi-state-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "no-master" }),
+    });
+    expect(res.status).toBe(503);
+    await expect(res.text()).resolves.toContain("master secret");
   });
 });

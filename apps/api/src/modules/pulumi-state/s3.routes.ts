@@ -5,24 +5,22 @@
  *   GET    /<bucket>            → ListObjectsV2 (XML, recursive by prefix)
  *   GET    /<bucket>/<key>      → read state / history / lock object
  *   HEAD   /<bucket>/<key>      → existence probe
- *   PUT    /<bucket>/<key>      → create/replace an object
+ *   PUT    /<bucket>/<key>      → create/replace an object, or CopyObject when
+ *          the x-amz-copy-source header is present (checkpoint backups)
  *   DELETE /<bucket>/<key>      → release a lock / remove a stack
  *
- * Every request is SigV4-verified (sigv4.ts): the access key id names the
- * project, and the signature only verifies against that project's derived
- * secret. Objects are opaque bytes stored per project — the server never
- * interprets them. This module is machine protocol, never a user operation
- * (mcpExcluded), exactly like `/api/tofu-state`.
+ * Every request is SigV4-verified (sigv4.ts) against the project's ACTIVE
+ * issued credentials: revoking, expiring or deleting a credential makes the
+ * very next request fail closed. Objects are opaque bytes stored per project
+ * — the server never interprets them. Machine protocol, never a user
+ * operation (mcpExcluded), exactly like `/api/tofu-state`.
  */
 
-import { Hono, type Context } from "hono";
 import { createHash } from "node:crypto";
+import { Hono, type Context } from "hono";
+import { createEncryption, DEFAULT_ENCRYPTION_SECRET } from "@repo/db/encryption";
 import { repos } from "@repo/db";
-import { masterSecret, verifySigV4 } from "./sigv4";
-
-function etagFor(data: Uint8Array): string {
-  return createHash("sha256").update(data).digest("hex");
-}
+import { accessKeyIdOf, masterSecretConfigured, verifySigV4 } from "./sigv4";
 
 export const pulumiS3Routes = new Hono();
 
@@ -34,7 +32,6 @@ pulumiS3Routes.onError((error, _c) => {
 
 /** The mount point in apps/api — also the canonical-URI prefix Pulumi signs. */
 const MOUNT = "/api/s3";
-const BUCKET = "openship";
 
 function xmlError(c: Context, code: string, message: string, status: number) {
   return new Response(
@@ -49,12 +46,38 @@ function escapeXml(value: string): string {
   );
 }
 
+function etagFor(data: Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
 pulumiS3Routes.all("*", async (c) => {
   const url = new URL(c.req.url);
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(c.req.header())) {
     headers[name.toLowerCase()] = value;
   }
+
+  // Fail closed without a master secret: no credential could have been
+  // encrypted, so none can verify — say so instead of a bare 403.
+  if (!masterSecretConfigured()) {
+    return xmlError(c, "ServiceUnavailable", "The state backend has no master secret configured", 503);
+  }
+
+  // The access key id names the project — an identifier, never a credential.
+  const projectId = accessKeyIdOf({ method: c.req.method, rawPath: url.pathname, rawQuery: url.search.slice(1), headers });
+  if (!projectId) return xmlError(c, "AccessDenied", "Anonymous or non-SigV4 request", 403);
+
+  // The project must still exist (a deleted project's credentials stop
+  // resolving by cascade).
+  const project = await repos.project.findById(projectId);
+  if (!project) return xmlError(c, "NoSuchBucket", "The project for this credential no longer exists", 404);
+
+  // Candidates: the ACTIVE credentials only. Revoked, expired or deleted ones
+  // are absent from this list — the next request fails closed.
+  const cipher = createEncryption(process.env.BETTER_AUTH_SECRET ?? DEFAULT_ENCRYPTION_SECRET);
+  const candidates = (await repos.pulumiStateCredential.listActive(projectId)).map((row) =>
+    cipher.decrypt(row.encryptedSecret),
+  );
 
   const auth = verifySigV4(
     {
@@ -64,37 +87,41 @@ pulumiS3Routes.all("*", async (c) => {
       // undici strips the Host header from Request objects; the URL carries it.
       headers: { ...headers, host: headers["host"] ?? url.host },
     },
-    masterSecret(),
+    candidates,
   );
   if (!auth.ok) return xmlError(c, auth.code, auth.message, auth.code === "NotImplemented" ? 501 : 403);
 
-  // Path shape: /<mount>/<bucket>/<key…>. The bucket segment is a namespace
-  // label; the project comes from the signature, so scoping never depends on
-  // the URL the client chose.
-  // The project must still exist (a deleted project's derived secret keeps
-  // verifying, but its state is gone by cascade).
-  const project = await repos.project.findById(auth.identity.projectId);
-  if (!project) return xmlError(c, "NoSuchBucket", "The project for this credential no longer exists", 404);
-
-  const rawPath = url.pathname.slice(MOUNT.length); // "/<bucket>/<key…>"
+  // Path shape: /<mount>/<bucket>/<key…> (production) or /<bucket>/<key…>
+  // (when the app is mounted without the prefix, as in tests). The bucket
+  // segment is a namespace label; scoping never depends on the URL the client
+  // chose — every object is stored under the project from the signature.
+  const rawPath = url.pathname.startsWith(MOUNT)
+    ? url.pathname.slice(MOUNT.length)
+    : url.pathname;
   const rest = rawPath.replace(/^\//, "");
   const slash = rest.indexOf("/");
-  if (slash === -1) {
+  const bucket = slash === -1 ? rest : rest.slice(0, slash);
+  const keyEncoded = slash === -1 ? "" : rest.slice(slash + 1);
+  // A trailing slash ("GET /bucket/") is a bucket listing, not an empty key.
+  const key = keyEncoded ? decodeKey(keyEncoded) : "";
+
+  if (!key) {
     // Bucket-level request: the only bucket verb Pulumi speaks is the list.
-    if (c.req.method === "GET") return listObjects(c, project.id, url.searchParams.get("prefix") ?? "");
-    return xmlError(c, "InvalidURI", `Bucket ${JSON.stringify(rest)} alone is only addressable for listing`, 400);
+    if (c.req.method === "GET") return listObjects(c, projectId, url.searchParams.get("prefix") ?? "");
+    return xmlError(c, "InvalidURI", `Bucket ${JSON.stringify(bucket)} alone is only addressable for listing`, 400);
   }
-  const key = decodeKey(rest.slice(slash + 1));
 
   switch (c.req.method) {
     case "GET":
-      return getObject(c, project.id, key);
+      return getObject(c, projectId, key);
     case "HEAD":
-      return headObject(c, project.id, key);
+      return headObject(c, projectId, key);
     case "PUT":
-      return putObject(c, project.id, key);
+      return c.req.header("x-amz-copy-source")
+        ? copyObject(c, projectId, bucket, c.req.header("x-amz-copy-source") as string, key)
+        : putObject(c, projectId, key);
     case "DELETE":
-      return deleteObject(c, project.id, key);
+      return deleteObject(c, projectId, key);
     default:
       return xmlError(c, "MethodNotAllowed", "Only GET, HEAD, PUT and DELETE are spoken here", 405);
   }
@@ -141,6 +168,34 @@ async function putObject(c: Context, projectId: string, key: string) {
   return c.body(null, 200, { ETag: `"${etag}"`, "x-amz-version-id": row.id });
 }
 
+/**
+ * S3 CopyObject: the PUT carries the SOURCE in x-amz-copy-source and no body.
+ * Checkpoint backups are copies of the live state object — a plain empty PUT
+ * here would silently produce zero-byte history.
+ */
+async function copyObject(c: Context, projectId: string, bucket: string, copySourceHeader: string, destKey: string) {
+  // x-amz-copy-source is URL-encoded and may carry the source bucket:
+  // "/bucket/key", "bucket/key" or "key".
+  let source = copySourceHeader;
+  try {
+    source = decodeURIComponent(source);
+  } catch {
+    // keep the raw value when it is not valid percent-encoding
+  }
+  source = source.replace(/^\//, "");
+  if (source.startsWith(`${bucket}/`)) source = source.slice(bucket.length + 1);
+  if (!source) return xmlError(c, "InvalidArgument", "Empty copy source", 400);
+
+  const src = await repos.pulumiState.getObject(projectId, source);
+  if (!src) return xmlError(c, "NoSuchKey", `Copy source ${JSON.stringify(source)} not found`, 404);
+
+  const row = await repos.pulumiState.putObject(projectId, destKey, src.data);
+  return new Response(
+    `<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>&quot;${row.etag}&quot;</ETag><LastModified>${row.updatedAt.toISOString()}</LastModified></CopyObjectResult>`,
+    { status: 200, headers: { "Content-Type": "application/xml" } },
+  );
+}
+
 async function deleteObject(c: Context, projectId: string, key: string) {
   await repos.pulumiState.deleteObject(projectId, key);
   return c.body(null, 204);
@@ -154,9 +209,13 @@ async function listObjects(c: Context, projectId: string, prefix: string) {
         `<Contents><Key>${escapeXml(o.key)}</Key><LastModified>${o.updatedAt.toISOString()}</LastModified><ETag>&quot;${o.etag}&quot;</ETag><Size>${o.size}</Size><StorageClass>STANDARD</StorageClass></Contents>`,
     )
     .join("");
-  return c.body(
-    `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${BUCKET}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${objects.length}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`,
-    200,
-    { "Content-Type": "application/xml" },
+  return new Response(
+    `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${escapeXml(bucketFrom(c))}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${objects.length}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`,
+    { status: 200, headers: { "Content-Type": "application/xml" } },
   );
+}
+
+function bucketFrom(c: Context): string {
+  const rest = new URL(c.req.url).pathname.slice(MOUNT.length).replace(/^\//, "");
+  return rest.split("/")[0] ?? "";
 }

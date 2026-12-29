@@ -1954,6 +1954,13 @@
       "when": 1798504637807,
       "tag": "0278_pulumi_state_objects",
       "breakpoints": true
+    },
+    {
+      "idx": 279,
+      "version": "7.1",
+      "when": 1798508626591,
+      "tag": "0279_pulumi_state_credentials",
+      "breakpoints": true
     }
   ]
 }

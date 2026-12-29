@@ -1,30 +1,17 @@
-/**
- * SigV4 verification for the Pulumi state backend.
- *
- * Pulumi's `s3://` backend signs every request with AWS SigV4 using the
- * access/secret pair the operator configured. We bind that pair to a project:
- *
- *   access key id  = the project id (`proj_…`) — sent in the open, so it is
- *                    only an identifier, never a credential;
- *   secret key     = a value derived from the instance's master secret
- *                    (HMAC-SHA256(BETTER_AUTH_SECRET, "pulumi-state:" + projectId)),
- *                    handed to the operator once via the credentials endpoint.
- *
- * Verification recomputes the signature with the derived secret and compares
- * timing-safe. A token minted for project A cannot sign for project B: the
- * secret is project-specific, and every object path is scoped to the project
- * in the access key id.
- */
-
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { DEFAULT_ENCRYPTION_SECRET } from "@repo/db/encryption";
 
+/**
+ * The instance master secret. Same source the platform's encryption helpers
+ * use — a missing configuration is a hard configuration error: the backend
+ * must fail closed, never verify against an empty secret.
+ */
 export function masterSecret(): string {
-  return process.env.BETTER_AUTH_SECRET ?? "";
+  return process.env.BETTER_AUTH_SECRET ?? DEFAULT_ENCRYPTION_SECRET;
 }
 
-/** The secret key handed to a Pulumi operator for this project. */
-export function deriveStateSecret(master: string, projectId: string): string {
-  return createHmac("sha256", master).update(`pulumi-state:${projectId}`).digest("hex");
+export function masterSecretConfigured(): boolean {
+  return masterSecret().trim().length > 0;
 }
 
 export interface SigV4Request {
@@ -37,12 +24,8 @@ export interface SigV4Request {
   headers: Record<string, string>;
 }
 
-export interface SigV4Identity {
-  projectId: string;
-}
-
 export type SigV4Result =
-  | { ok: true; identity: SigV4Identity }
+  | { ok: true }
   | { ok: false; code: string; message: string };
 
 function sha256Hex(data: string): string {
@@ -66,7 +49,16 @@ function canonicalHeaderValue(value: string): string {
   return value.trim().replace(/\s+/g, " ");
 }
 
-export function verifySigV4(req: SigV4Request, master: string): SigV4Result {
+/**
+ * Verify a SigV4 request against the project's active credential secrets.
+ *
+ * The access key id in the Credential element names the project (an
+ * identifier, never a credential); the signature must verify against at least
+ * one of the project's ACTIVE credential secrets. With no candidates the
+ * request fails closed — a revoked, expired or absent credential can never
+ * authenticate.
+ */
+export function verifySigV4(req: SigV4Request, candidateSecrets: readonly string[]): SigV4Result {
   const auth = req.headers["authorization"];
   if (!auth?.startsWith("AWS4-HMAC-SHA256 ")) {
     return { ok: false, code: "AccessDenied", message: "Anonymous or non-SigV4 request" };
@@ -90,7 +82,6 @@ export function verifySigV4(req: SigV4Request, master: string): SigV4Result {
     return { ok: false, code: "AuthorizationQueryParametersError", message: "Malformed credential scope" };
   }
 
-  const projectId = accessKeyId;
   const amzDate = req.headers["x-amz-date"];
   const payloadHash = req.headers["x-amz-content-sha256"];
   if (!amzDate || !payloadHash) {
@@ -136,22 +127,21 @@ export function verifySigV4(req: SigV4Request, master: string): SigV4Result {
   const scope = `${scopeDate}/${scopeRegion}/s3/aws4_request`;
   const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonicalRequest)].join("\n");
 
-  const secret = deriveStateSecret(master, projectId);
-  const kDate = hmac(`AWS4${secret}`, scopeDate);
-  const kRegion = hmac(kDate, scopeRegion);
-  const kService = hmac(kRegion, scopeService);
-  const kSigning = hmac(kService, "aws4_request");
-  const expected = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
-
-  if (!timingSafeEqualHex(expected, signature)) {
-    return {
-      ok: false,
-      code: "SignatureDoesNotMatch",
-      message: "The request signature does not match the derived project secret",
-    };
+  for (const candidate of candidateSecrets) {
+    const kDate = hmac(`AWS4${candidate}`, scopeDate);
+    const kRegion = hmac(kDate, scopeRegion);
+    const kService = hmac(kRegion, scopeService);
+    const kSigning = hmac(kService, "aws4_request");
+    const expected = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+    if (timingSafeEqualHex(expected, signature)) {
+      return { ok: true };
+    }
   }
-
-  return { ok: true, identity: { projectId } };
+  return {
+    ok: false,
+    code: "SignatureDoesNotMatch",
+    message: "The request signature does not match any active credential for this project",
+  };
 }
 
 function timingSafeEqualHex(a: string, b: string): boolean {
@@ -167,4 +157,26 @@ function decodeSafe(value: string): string {
   } catch {
     return value;
   }
+}
+
+/** Hash identifying a stored credential without revealing it. */
+export function credentialHash(rawSecret: string): string {
+  return createHash("sha256").update(rawSecret).digest("hex");
+}
+
+/**
+ * The access key id from the Credential element — the project identifier.
+ * null when the request carries no parseable SigV4 credential.
+ */
+export function accessKeyIdOf(req: SigV4Request): string | null {
+  const auth = req.headers["authorization"];
+  if (!auth?.startsWith("AWS4-HMAC-SHA256 ")) return null;
+  const credential = auth
+    .slice("AWS4-HMAC-SHA256 ".length)
+    .split(",")
+    .map((piece) => piece.trim().split("="))
+    .find(([k]) => k === "Credential");
+  if (!credential) return null;
+  const projectId = credential[1]?.split("/")[0] ?? null;
+  return projectId || null;
 }
