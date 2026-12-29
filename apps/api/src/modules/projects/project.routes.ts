@@ -376,6 +376,17 @@ r.get(
   },
   ctrl.getById,
 );
+
+r.get(
+  "/:id/pulumi-state-credentials",
+  {
+    tag: "project:write",
+    // Machine-facing credential reveal for the Pulumi state backend — never a
+    // dashboard or agent operation (docs/pulumi-integration-plan.md §10).
+    mcpExcluded: "Pulumi state credentials: derived per-project S3 keys, spoken by the Pulumi CLI only.",
+  },
+  ctrl.pulumiStateCredentials,
+);
 r.patch(
   "/:id",
   {

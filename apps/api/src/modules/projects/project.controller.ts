@@ -14,6 +14,8 @@ import { operationContext, applyOperationContext } from "../../lib/operation-con
 import type { Context } from "hono";
 import { streamSSE } from "../../lib/sse";
 import { param } from "../../lib/controller-helpers";
+import { repos } from "@repo/db";
+import { deriveStateSecret, masterSecret } from "../pulumi-state/sigv4";
 import { getRequestContext } from "../../lib/request-context";
 import { AppError, safeErrorMessage } from "@repo/core";
 import type { TEnsureProjectBody } from "@repo/contracts";
@@ -864,4 +866,27 @@ export async function connectDomain(c: Context) {
   );
   applyOperationContext(c, result.context);
   return c.json(result.data);
+}
+
+/**
+ * Pulumi state credentials for this project (docs/pulumi-integration-plan.md
+ * §10). The secret key is DERIVED from the instance master secret — it is not
+ * a stored value, cannot be listed, and scopes only to this project's state
+ * objects. Requires project:write: the caller is about to push state here.
+ */
+export async function pulumiStateCredentials(c: Context) {
+  const id = param(c, "id");
+  const project = await repos.project.findById(id);
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const accessKeyId = id;
+  const secretAccessKey = deriveStateSecret(masterSecret(), id);
+  const origin = new URL(c.req.url).origin;
+  return c.json({
+    data: {
+      accessKeyId,
+      secretAccessKey,
+      endpoint: `${origin}/api/s3`,
+      loginUrl: `s3://openship/${id}?endpoint=${encodeURIComponent(`${origin}/api/s3`)}&s3ForcePathStyle=true&region=us-east-1`,
+    },
+  });
 }

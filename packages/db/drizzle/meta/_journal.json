@@ -1947,6 +1947,13 @@
       "when": 1798055481053,
       "tag": "0277_server_connection_network",
       "breakpoints": true
+    },
+    {
+      "idx": 278,
+      "version": "7.1",
+      "when": 1798504637807,
+      "tag": "0278_pulumi_state_objects",
+      "breakpoints": true
     }
   ]
 }
