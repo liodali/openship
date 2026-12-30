@@ -1,0 +1,122 @@
+name: Fork images
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Builds the FORK's control-plane images and pushes them to our own registry
+# (Gitea). This is what makes `openship update` on the VPS pull OUR images:
+# the compose template pins `image: ${OPENSHIP_IMAGE_REGISTRY:-ghcr.io/oblien}/
+# openship-api:${OPENSHIP_VERSION:-latest}`, and the VPS `.env` sets
+# OPENSHIP_IMAGE_REGISTRY to this registry. Tagging rule that makes update work:
+#
+#   <package.json version>   e.g. 0.9.2 — `openship update` repins
+#                            OPENSHIP_VERSION to the version of the CLI it just
+#                            installed, so the plain-version tag MUST exist in
+#                            our registry for the pull to resolve. This tag
+#                            is published from the selected release commit.
+#   <version>-<shortsha>     immutable, for rollback pins
+#   latest                   convenience
+#
+# Triggers:
+#   • push of fork-v* tag — publishes the tagged commit, even without a version bump
+#   • workflow_dispatch  — manual publication of the selected commit
+# Main branch pushes and upstream sync merges do not publish artifacts.
+#
+# Needs repo VARIABLES (non-secret, GitHub's ".env" for workflows — the real
+# host must not live in a committed file, this fork is public):
+#   FORK_REGISTRY   host, e.g. gitea.example.com
+#   FORK_NAMESPACE  optional, default medali
+# and repo SECRETS (push auth — can never be public):
+#   FORK_REGISTRY_USER, FORK_REGISTRY_TOKEN (write)
+# Local builds use the same keys from a gitignored `fork.env` — see
+# scripts/fork/build-images.sh and docs/fork-maintenance.md.
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["fork-v*"]
+
+concurrency:
+  # All releases share moving image tags; serialize across tag/manual refs.
+  group: fork-images-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build + push ${{ matrix.image }}
+    # GitHub-hosted: this repo is public, so these runners are free, and
+    # buildx + the GHA layer cache consistently land the three images in
+    # ~7 minutes — the small VPS runner needed 15-25 even warm (see
+    # docs/fork-maintenance.md "Where the pipeline runs"). fork-sync keeps the
+    # Openship-runner dogfood; the heavy artifact builds do not.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # The three images a VPS compose install runs. Add mail/webmail/
+        # cluster-tasks here if the box ever needs them.
+        image: [api, dashboard, edge]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The rollback tag names the built commit — needs the real SHA.
+          fetch-depth: 0
+          # Build the tagged commit (or the selected manual-dispatch commit).
+          ref: ${{ github.sha }}
+
+      - name: Resolve image tags
+        id: tags
+        run: |
+          set -eu
+          # Shell-native on purpose: the runner container has no system node.
+          version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json | head -n1)"
+          case "$version" in
+            *.*) ;;
+            *) echo "cannot parse version from package.json" >&2; exit 1 ;;
+          esac
+          sha="$(git rev-parse --short HEAD)"
+          registry="${{ vars.FORK_REGISTRY }}"
+          [ -n "$registry" ] || { echo "FORK_REGISTRY repo variable is not set (Settings → Secrets and variables → Actions → Variables)"; exit 1; }
+          ns="${{ vars.FORK_NAMESPACE || 'medali' }}"
+          name="$registry/$ns/openship-${{ matrix.image }}"
+          {
+            echo "version=$version"
+            echo "images<<EOF"
+            echo "$name:$version"
+            echo "$name:$version-$sha"
+            echo "$name:latest"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to the fork registry
+        run: |
+          docker login "${{ vars.FORK_REGISTRY }}" \
+            --username "${{ secrets.FORK_REGISTRY_USER }}" \
+            --password "${{ secrets.FORK_REGISTRY_TOKEN }}"
+
+      # Context is the repo root: the Dockerfiles COPY packages/ and sibling
+      # apps/. amd64 only — the VPS is x86_64; add a platform axis before
+      # pointing an arm box at this registry.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: apps/${{ matrix.image }}/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.images }}
+          cache-from: type=gha,scope=fork-${{ matrix.image }}
+          cache-to: type=gha,scope=fork-${{ matrix.image }},mode=max
+
+      - name: Print what the VPS can pin
+        run: |
+          echo "Pushed ${{ matrix.image }}:"
+          echo "  moving:     ${{ vars.FORK_REGISTRY }}/${{ vars.FORK_NAMESPACE || 'medali' }}/openship-${{ matrix.image }}:${{ steps.tags.outputs.version }}"
+          echo "  rollback:   …:${{ steps.tags.outputs.version }}-$(git rev-parse --short HEAD)"

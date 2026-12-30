@@ -1,0 +1,195 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Fork CLI — build the `openship` CLI from a release tag and publish it as GitHub
+# release assets, so `openship` on our machines runs OUR SDK (folder-deploy
+# web derivation, endpoints passthrough) against the self-hosted instance.
+#
+# Why GitHub releases and not the Gitea npm registry: the package name is
+# unscoped `openship`, so a scoped registry override can never catch it —
+# pointing a box at the Gitea registry means switching npm's GLOBAL registry
+# (every `npm i -g` then hits Gitea). A release asset URL installs with zero
+# npm config: `npm install -g <url>`. Gitea stays home for the images; GitHub
+# is home for the CLI tarball, where CI already runs (docs/fork-maintenance.md).
+#
+# Published per build (mirrors the image tag contract — moving + immutable),
+# on a fork-v* tag push or explicit manual dispatch:
+#   release `cli-latest`      asset `openship-cli-fork.tgz`  — STABLE URL:
+#     https://github.com/liodali/openship/releases/download/cli-latest/openship-cli-fork.tgz
+#   release `cli-<ver>-<sha>` asset `openship-<ver>.tgz`     — immutable pin/rollback.
+#
+# The version keeps a `-fork.N` suffix so `openship update` (which resolves
+# UPSTREAM releases and compares with compareSemver — prerelease suffixes are
+# stripped there) always sees our build as version-equal and never "updates"
+# the fork CLI back to the npm one. When an upstream merge bumps the version
+# and the suffix is lost, this workflow re-appends `-fork.<run_number>` to
+# BOTH manifests before building (build.ts asserts they match).
+#
+# Triggers: fork-v* tag pushes + manual dispatch. Main branch pushes and
+# upstream sync merges do not publish artifacts.
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: Fork CLI build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["fork-v*"]
+
+concurrency:
+  # All releases share cli-latest; serialize across tag/manual refs.
+  group: fork-cli-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: write # create releases + upload assets
+
+jobs:
+  build:
+    name: Build + publish the fork CLI
+    # GitHub-hosted (free on this public repo; ~3 min proven). The gh/go
+    # bootstrap steps no-op wherever the tools already exist, and bun comes
+    # from the pinned setup, so the job runs identically anywhere.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the release tag names the built commit
+          # Build the tagged commit (or the selected manual-dispatch commit).
+          ref: ${{ github.sha }}
+
+      - name: Read pinned Bun version
+        run: echo "BUN_VERSION=$(cat .bun-version)" >> "$GITHUB_ENV"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "${{ env.BUN_VERSION }}"
+
+      # No gh CLI in the runner image (GitHub-hosted runners ship it; the
+      # builder container does not). Fetched via bun — no curl/wget assumed —
+      # and pinned onto PATH for the release steps below. A no-op wherever gh
+      # already exists.
+      - name: Install gh CLI
+        run: |
+          set -eu
+          command -v gh >/dev/null 2>&1 && { echo "gh already present"; exit 0; }
+          dir="$RUNNER_TEMP/gh"
+          mkdir -p "$dir"
+          GH_DIR="$dir" bun -e '
+            const release = await (await fetch(
+              "https://api.github.com/repos/cli/cli/releases/latest",
+              { headers: { "user-agent": "fork-cli-ci" } },
+            )).json();
+            const asset = release.assets
+              .map((a) => a.name)
+              .find((n) => /^gh_.+_linux_amd64\.tar\.gz$/.test(n));
+            if (!asset) throw new Error("no linux amd64 gh asset in " + release.tag_name);
+            const url = `https://github.com/cli/cli/releases/download/${release.tag_name}/${asset}`;
+            // Bun.write(Response) — NOT .blob(): the pinned Bun (1.3.14)
+            // stringifies an unawaited Blob promise to "[object Promise]".
+            const res = await fetch(url);
+            if (!res.ok) throw new Error(`gh download HTTP ${res.status}`);
+            await Bun.write(`${process.env.GH_DIR}/gh.tar.gz`, res);
+            console.log(`fetched ${asset}`);
+          '
+          tar -xzf "$dir/gh.tar.gz" -C "$dir" --strip-components=1
+          echo "$dir/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # The CLI tgz embeds the Go-built runner binary (build:sdk → prepare.mjs
+      # → go mod download + go build); builder-base has no Go toolchain, same
+      # as it has no gh. Version comes from go.mod's toolchain line. Fetched
+      # per run — the session directory is ephemeral by design; preinstalling
+      # Go in builder-base would drop this download if the size ever matters.
+      - name: Install Go toolchain
+        run: |
+          set -eu
+          command -v go >/dev/null 2>&1 && { go version; exit 0; }
+          version="$(sed -n 's/^toolchain //p' packages/actions-runner/go.mod)"
+          [ -n "$version" ] || version="go$(sed -n 's/^go //p' packages/actions-runner/go.mod)"
+          dir="$RUNNER_TEMP"
+          GO_DIR="$dir" GO_VERSION="$version" bun -e '
+            const res = await fetch(`https://go.dev/dl/${process.env.GO_VERSION}.linux-amd64.tar.gz`);
+            if (!res.ok) throw new Error(`go download HTTP ${res.status}`);
+            await Bun.write(`${process.env.GO_DIR}/go.tgz`, res);
+            console.log(`fetched ${process.env.GO_VERSION}`);
+          '
+          rm -rf "$dir/go"
+          tar -C "$dir" -xzf "$dir/go.tgz"
+          echo "$dir/go/bin" >> "$GITHUB_PATH"
+
+      - name: Keep the fork version suffix
+        run: |
+          set -eu
+          # bun, not node: the runner container has no system node.
+          bun -e '
+          const fs = require("node:fs");
+          const run = process.env.GITHUB_RUN_NUMBER;
+          const paths = ["apps/cli/package.json", "packages/openship/package.json"];
+          for (const p of paths) {
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            if (!/-fork\.\d+$/.test(m.version)) m.version = `${m.version}-fork.${run}`;
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+          }
+          const [cli, pkg] = paths.map(p => JSON.parse(fs.readFileSync(p, "utf8")));
+          if (cli.version !== pkg.version) throw new Error("manifest version drift");
+          fs.appendFileSync(process.env.GITHUB_ENV, `CLI_VERSION=${pkg.version}\n`);
+          '
+
+      - name: Build the CLI + bundled SDK
+        run: bun run build:sdk
+
+      - name: Pack
+        working-directory: packages/openship
+        run: |
+          # bun pm pack — no npm/node in the runner container.
+          bun pm pack
+          # Exact filename, not a glob: a stray *.tgz here (an old artifact
+          # committed by accident once did) turns this cp into a multi-source
+          # copy and fails the pack step.
+          cp "openship-${CLI_VERSION}.tgz" "$GITHUB_WORKSPACE/openship-cli.tgz"
+          # stable-named copy for the moving cli-latest release
+          cp "openship-${CLI_VERSION}.tgz" "$GITHUB_WORKSPACE/openship-cli-fork.tgz"
+
+      - name: Publish immutable release (cli-<version>-<sha>)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse --short HEAD)"
+          ver="${CLI_VERSION:?}"
+          # Idempotent: a rerun may have already published this exact release.
+          gh release create "cli-${ver}-${sha}" openship-cli.tgz \
+            --target "$(git rev-parse HEAD)" \
+            --title "Fork CLI ${ver} (${sha})" \
+            --notes "Built from fork commit ${sha}. Install: npm install -g <asset URL>. Version ${ver} is semver-equal to upstream ${ver%%-fork*} — 'openship update' will not replace it." \
+            --prerelease \
+          || gh release upload "cli-${ver}-${sha}" openship-cli.tgz --clobber
+
+      - name: Publish moving cli-latest release (stable URL)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          # Move the tag first so the release follows the build it ships.
+          git tag -f cli-latest "$sha"
+          git push -f origin refs/tags/cli-latest
+          gh release create cli-latest openship-cli-fork.tgz \
+            --target "$sha" \
+            --title "Fork CLI (latest)" \
+            --notes "Moving pointer — asset replaced on every fork release build. Install: npm install -g https://github.com/liodali/openship/releases/download/cli-latest/openship-cli-fork.tgz" \
+            --prerelease \
+            2>/dev/null || gh release edit cli-latest --target "$sha" --latest=false
+          gh release upload cli-latest openship-cli-fork.tgz --clobber
+
+      - name: Print what machines can install
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse --short HEAD)"
+          echo "Stable URL (tracks fork releases):"
+          echo "  https://github.com/liodali/openship/releases/download/cli-latest/openship-cli-fork.tgz"
+          echo "Immutable pin (${CLI_VERSION} @ ${sha}):"
+          echo "  https://github.com/liodali/openship/releases/download/cli-${CLI_VERSION}-${sha}/openship-cli.tgz"
