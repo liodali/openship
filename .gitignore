@@ -69,3 +69,7 @@ next-env.d.ts
 
 # Local review screenshots and generated previews (not product assets)
 /artifacts/
+
+# Test-run fixtures (created with random suffixes by csr/ssr tests)
+.aws-ssr-fixture-*
+origin-ca-csr-*/

@@ -1,1 +1,0 @@
-module.exports = { outputFileTracingRoot: "/Users/dalihamza/Desktop/DevOps/openship", experimental: {cpus: 1} }
