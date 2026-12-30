@@ -62,6 +62,7 @@ describe("getNavSections (the platform rail)", () => {
       "home",
       "projects",
       "apps",
+      "domains",
       "issues",
       "assistant",
     ]);
@@ -101,6 +102,12 @@ describe("getNavSections (the platform rail)", () => {
     // Mail mode promotes the tabs, it doesn't move the page: an operator on the
     // full platform still reaches mail the way they always did.
     expect(keysOf(find(getNavSections(false, true), "infrastructure"))).toContain("emails");
+  });
+
+  it("shows Discovery on a cloud-linked self-hosted box", () => {
+    // The `selfHosted` gate, not the SaaS gate: a linked box still runs the
+    // operator's own machines.
+    expect(keysOf(find(getNavSections(true, true), "infrastructure"))).toContain("discovery");
   });
 });
 

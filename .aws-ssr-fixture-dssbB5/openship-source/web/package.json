@@ -1,0 +1,1 @@
+{"name":"http-fixture","private":true,"dependencies":{"next":"*"},"scripts":{"start":"next start --port 3000"}}

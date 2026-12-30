@@ -298,7 +298,7 @@ interface WebmailInstallPlan {
   routeAfterLink?: boolean;
   /** Same-host mail daemons are reached through Docker's host gateway while
    * their certificate hostname remains unchanged. Remote backends use DNS. */
-  hostBackend?: { hostname: string; local: boolean };
+  hostBackend?: { hostname: string; local: boolean; dedicatedAssistant?: boolean };
 }
 
 async function configureWebmailHost(ctx: RequestContext, projectId: string, template: AppTemplate, backend: NonNullable<WebmailInstallPlan["hostBackend"]>) {
@@ -709,6 +709,7 @@ export async function startWebmailDeploy(
     hostBackend: {
       hostname: mailHost,
       local: target.deployTarget === "server" && target.serverId === input.mailServerId,
+      dedicatedAssistant: input.dedicatedAssistant,
     },
     beforeDeploy: async (projectId) => {
       if (reconnect) {

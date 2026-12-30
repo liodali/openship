@@ -8,7 +8,7 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY packages/actions-runner/ ./
 COPY --from=node-build /usr/local/bin/node /usr/local/bin/node
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    node build.mjs
+    GOFLAGS=-mod=mod node build.mjs
 
 # ─── Dependencies ───────────────────────────────────────
 # Keep the dependency installer on .bun-version.

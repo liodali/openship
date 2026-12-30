@@ -7,6 +7,7 @@ import {
   summarizeCertbotFailure,
   VHOST_GENERATION,
   readVhostGeneration,
+  readVhostCertPath,
   renderProxyOptions,
   renderProxyTlsOptions,
   type NginxProviderOptions,
@@ -316,6 +317,337 @@ const PROXY: RouteConfig = {
 const OURS: RouteConfig = { ...PROXY, terminatesTlsLocally: true };
 const BOOTSTRAP_DIR = "/etc/letsencrypt/openship-bootstrap/app.example.com";
 
+describe("NginxProvider.readVhostGeneration", () => {
+  test("reads the generation a registered route was written by", async () => {
+    const { nginx } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute({
+      domain: "app.example.com",
+      tls: true,
+      terminatesTlsLocally: true,
+      unavailable: true,
+    });
+    await expect(nginx.readVhostGeneration("app.example.com")).resolves.toBe(VHOST_GENERATION);
+  });
+
+  test("a missing conf THROWS — it must never read as stale", async () => {
+    // Between hasRoute and this read the route was removed concurrently: a null
+    // here would read as "older than the marker itself" to a caller whose next
+    // step re-registers, resurrecting a vhost an operator just removed.
+    const { nginx } = setup({});
+    await expect(nginx.readVhostGeneration("app.example.com")).rejects.toThrow();
+  });
+});
+
+describe("NginxProvider.readVhostCertSelection", () => {
+  test("classifies a vhost registered with its EXACT material as the expected source", async () => {
+    const { nginx } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute(OURS);
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).resolves.toEqual({
+      selection: "expected",
+      certPath: "/etc/letsencrypt/live/app.example.com/fullchain.pem",
+    });
+  });
+
+  test("classifies a child INHERITING a shared wildcard as the expected pattern source", async () => {
+    const { nginx, files } = setup();
+    const wildcardCert = makeTestCert(["*.example.com"]);
+    files.set("/etc/letsencrypt/live/*.example.com/fullchain.pem", wildcardCert.certPem);
+    files.set("/etc/letsencrypt/live/*.example.com/privkey.pem", wildcardCert.keyPem);
+    await nginx.registerRoute(OURS);
+    // The shared-source proof: the child's vhost NAMES the pattern directory.
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "*.example.com" }),
+    ).resolves.toMatchObject({ selection: "expected" });
+    // The same conf read against the EXACT source is drift — an exact-first
+    // expectation must not be satisfied by inherited material.
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).resolves.toMatchObject({ selection: "other" });
+  });
+
+  test("a vhost still on the enrollment BOOTSTRAP pair reads as drift, not health", async () => {
+    // The drift the TLS lifecycle could not see: material for the hostname may
+    // be perfectly healthy in certDir while the vhost keeps serving the
+    // bootstrap pair it was enrolled with.
+    const { nginx } = setup({ certDomains: [] });
+    await nginx.registerRoute(OURS);
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).resolves.toMatchObject({
+      selection: "other",
+      certPath: expect.stringContaining("openship-bootstrap"),
+    });
+  });
+
+  test("an operator-rewritten ssl_certificate reads as drift, whatever it points at", async () => {
+    const { nginx, conf, files } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute(OURS);
+    files.set(
+      `${SITES}/app-example-com.conf`,
+      conf("app-example-com")!.replace(
+        "ssl_certificate /etc/letsencrypt/live/app.example.com/fullchain.pem;",
+        "ssl_certificate /etc/letsencrypt/live/other.example.com/fullchain.pem;",
+      ),
+    );
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).resolves.toMatchObject({
+      selection: "other",
+      certPath: "/etc/letsencrypt/live/other.example.com/fullchain.pem",
+    });
+  });
+
+  test("a managed vhost with no TLS listener is its own answer, not drift-by-path", async () => {
+    const { nginx } = setup();
+    await nginx.registerRoute({ ...PROXY, tls: false });
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).resolves.toEqual({ selection: "no_tls_listener" });
+  });
+
+  test("a MISSING managed vhost answers null — route absence is not certificate drift", async () => {
+    // readVhostGeneration deliberately throws here (its caller re-registers);
+    // this signal's caller must instead leave the route alone, so the two
+    // reads keep different contracts for the same box state.
+    const { nginx } = setup({});
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).resolves.toBeNull();
+  });
+
+  test("an UNREADABLE conf THROWS — unproven stays distinguishable from drift", async () => {
+    const files = new Map<string, string>();
+    const executor = makeExecutor(files, { certDomains: ["app.example.com"] }, [], [], []);
+    const nginx = new NginxProvider({ paths: PATHS, executor });
+    await nginx.registerRoute(OURS);
+    // Break reads for the conf while `exists` still answers true: the exact
+    // mid-sweep transport state the platform must treat as unproven, never
+    // as confirmed drift.
+    const raw = executor as unknown as { readFile: (p: string) => Promise<string> };
+    const original = raw.readFile.bind(executor);
+    raw.readFile = async (p: string) => {
+      if (p === `${SITES}/app-example-com.conf`) throw new Error("EIO: transport blip");
+      return original(p);
+    };
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).rejects.toThrow(/transport blip/);
+  });
+
+  test("commented-out directives never classify — the LIVE directive does", async () => {
+    const { nginx, conf, files } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute(OURS);
+    const original = conf("app-example-com")!;
+    const directive = "ssl_certificate /etc/letsencrypt/live/app.example.com/fullchain.pem;";
+    files.set(
+      `${SITES}/app-example-com.conf`,
+      original.replace(directive, `# ${directive}\n    ${directive}`),
+    );
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).resolves.toMatchObject({ selection: "expected" });
+
+    // And a conf where ONLY the comment remains has genuinely lost its
+    // listener configuration.
+    files.set(`${SITES}/app-example-com.conf`, original.replace(directive, `# ${directive}`));
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).resolves.toEqual({ selection: "no_tls_listener" });
+  });
+
+  test("the path comparison is normalized and case-insensitive, like the writer's join", async () => {
+    const { nginx, files } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute(OURS);
+    files.set(
+      `${SITES}/app-example-com.conf`,
+      (files.get(`${SITES}/app-example-com.conf`) ?? "").replace(
+        "ssl_certificate /etc/letsencrypt/live/app.example.com/fullchain.pem;",
+        "ssl_certificate /etc/letsencrypt/live//App.Example.Com/./fullchain.pem;",
+      ),
+    );
+    await expect(
+      nginx.readVhostCertSelection("app.example.com", { expectedCertDomain: "app.example.com" }),
+    ).resolves.toMatchObject({ selection: "expected" });
+  });
+
+  test("readVhostCertPath: no directive in an http-only conf, tabs and extra spaces tolerated", () => {
+    expect(readVhostCertPath("server {\n    listen 80;\n}\n")).toBeNull();
+    expect(
+      readVhostCertPath("server {\n\t ssl_certificate\t /etc/x/fullchain.pem ;\n}\n"),
+    ).toBe("/etc/x/fullchain.pem");
+  });
+});
+
+describe("NginxProvider unavailable routes (retained hostname, 503 + TLS)", () => {
+  test("answers 503 everywhere while keeping TLS and the ACME challenge locations (existing cert)", async () => {
+    const { nginx, conf } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute({
+      domain: "app.example.com",
+      tls: true,
+      terminatesTlsLocally: true,
+      unavailable: true,
+    });
+    const c = conf("app-example-com")!;
+    // The retained vhost's entire answer: the serving location types the response
+    // text/html and returns the Openship page with 503 — no application upstream
+    // (the only proxy_pass left is the edge-challenge helper, which challenge
+    // handling needs).
+    expect(c).toMatch(/location \/ \{\s*(?:if[\s\S]*?\n\s*\}\s*)?types \{ \}\s*default_type text\/html;\s*return 503 '/);
+    expect(c).toContain("openship-edge-unavailable");
+    // The page is served under BOTH listeners of the retained vhost.
+    expect(c.split("openship-edge-unavailable").length - 1).toBe(2);
+    // The upstream-down handler is NOT here: nothing proxies, so nothing can 502,
+    // and the retained page IS this vhost's error page.
+    expect(c).not.toContain("error_page 502 504");
+    // TLS continues with the EXISTING certificate material — the whole point
+    // of retention: renewal and the challenge flow keep working.
+    expect(c).toContain("listen 443 ssl;");
+    expect(c).toContain("ssl_certificate /etc/letsencrypt/live/app.example.com/fullchain.pem;");
+    // The ACME challenge location stays live (HTTP-01 arrives on :80) alongside
+    // the edge-target challenge.
+    expect(c.match(/location \^~ \/\.well-known\/acme-challenge\//g)?.length).toBe(1);
+    expect(c).toContain("location ^~ /.well-known/oblien-proxy-challenge/");
+  });
+
+  test("marks the unavailable page no-store at server scope, never inside a location", async () => {
+    // A 503 that a shared cache or the visitor's browser kept would outlive the
+    // container's return, so the header goes out with `always` (a bare add_header
+    // applies only to "successful" statuses and a 503 would go out bare).
+    const { nginx, conf } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute({
+      domain: "app.example.com",
+      tls: true,
+      terminatesTlsLocally: true,
+      unavailable: true,
+    });
+    const c = conf("app-example-com")!;
+    expect(c).toContain('add_header Cache-Control "no-store" always;');
+    // Server scope, per the header-inheritance invariant: a location that declares
+    // its own add_header drops every inherited one, so the page body itself carries
+    // none — only types/default_type/return.
+    expect(c).not.toMatch(/location [^\n]*\{[^}]*add_header/);
+    // A standalone server-scope line. Upstream 1.0.0's default proxy-buffer
+    // directives (#1763) may follow it before the blank line ahead of the
+    // locations, so assert the line itself, not a trailing blank line.
+    expect(c).toMatch(/^    add_header Cache-Control "no-store" always;$/m);
+  });
+
+  test("without certificate material it serves the bootstrap self-signed on :443 (no dead :443)", async () => {
+    const { nginx, conf } = setup({ certDomains: [] });
+    await nginx.registerRoute({
+      domain: "app.example.com",
+      tls: true,
+      terminatesTlsLocally: true,
+      unavailable: true,
+    });
+    const c = conf("app-example-com")!;
+    expect(c).toContain("return 503 '");
+    expect(c).toContain("openship-edge-unavailable");
+    expect(c).toContain("openship-bootstrap-tls");
+    expect(c).toContain("listen 443 ssl;");
+  });
+
+  test("the sidecar stores the unavailable route and a later targetUrl registration replaces it", async () => {
+    const { nginx, conf, files } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute({
+      domain: "app.example.com",
+      tls: true,
+      terminatesTlsLocally: true,
+      unavailable: true,
+    });
+    const sidecar = `${SITES}/app-example-com.route.json`;
+    expect(JSON.parse(files.get(sidecar)!)).toMatchObject({ domain: "app.example.com", unavailable: true });
+    // The resume path: the container returns, the reconciler registers the
+    // upstream over the retained vhost.
+    await nginx.registerRoute({ domain: "app.example.com", tls: true, terminatesTlsLocally: true, targetUrl: "http://10.0.0.9:8080" });
+    const resumed = conf("app-example-com")!;
+    expect(resumed).toContain("proxy_pass http://10.0.0.9:8080;");
+    expect(resumed).not.toContain("return 503;");
+    // Starting the container replaces the page wholesale: neither the body nor a
+    // stray header of the unavailable form survives into the serving vhost.
+    expect(resumed).not.toContain("openship-edge-unavailable");
+    expect(JSON.parse(files.get(sidecar)!)).toMatchObject({ targetUrl: "http://10.0.0.9:8080" });
+  });
+
+  test("the upgrade sweep re-renders a retained vhost written before the page existed", async () => {
+    // A retained vhost is never re-registered by the reconciler (once per stop
+    // event) and repair leaves an existing unavailable form untouched, so the
+    // generation marker is the only writer that reaches it — no stop/start needed.
+    const { nginx, files, conf, calls, writes } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute({
+      domain: "app.example.com",
+      tls: true,
+      terminatesTlsLocally: true,
+      unavailable: true,
+    });
+    // Simulate the pre-5 shape: the bare 503, stamped with the generation that
+    // wrote it. The sidecar keeps the unavailable route the reconciler saved.
+    const staleConf = conf("app-example-com")!
+      .replace(/^# openship-vhost-gen: \d+$/m, `# openship-vhost-gen: ${VHOST_GENERATION - 1}`)
+      .replace(/types \{ \}\s*default_type text\/html;\s*return 503 '[^']*';/g, "return 503;")
+      .replace(/add_header Cache-Control "no-store" always;\n/g, "");
+    files.set(`${SITES}/app-example-com.conf`, staleConf);
+    expect(conf("app-example-com")).not.toContain("openship-edge-unavailable");
+    expect(readVhostGeneration(conf("app-example-com")!)).toBe(VHOST_GENERATION - 1);
+
+    const result = await nginx.reapplyStoredRoutes();
+    expect(result.repaired).toEqual(["app.example.com"]);
+    const rendered = conf("app-example-com")!;
+    expect(readVhostGeneration(rendered)).toBe(VHOST_GENERATION);
+    expect(rendered).toContain("openship-edge-unavailable");
+    expect(rendered).toContain("return 503 '");
+    expect(rendered).toContain('add_header Cache-Control "no-store" always;');
+    // Retention's other halves survive the re-render.
+    expect(rendered).toContain("listen 443 ssl;");
+    expect(rendered).toContain("location ^~ /.well-known/acme-challenge/");
+    // The sidecar still classifies as the unavailable route for repair/readRouteState.
+    expect(JSON.parse(files.get(`${SITES}/app-example-com.route.json`)!)).toMatchObject({
+      domain: "app.example.com",
+      unavailable: true,
+    });
+
+    // Converged: the second sweep writes nothing and reloads nothing.
+    const reloaded = calls.filter((call) => call.includes("-s reload")).length;
+    const written = writes.length;
+    expect(await nginx.reapplyStoredRoutes()).toEqual({ scanned: 1, repaired: [], failed: [] });
+    expect(calls.filter((call) => call.includes("-s reload")).length).toBe(reloaded);
+    expect(writes.length).toBe(written);
+  });
+
+  test("readRouteState classifies the persisted vhost and reads a corrupt sidecar as unclassifiable", async () => {
+    const { nginx, files } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute({ domain: "app.example.com", tls: true, terminatesTlsLocally: true, unavailable: true });
+    let state = await nginx.readRouteState("app.example.com");
+    expect(state).toMatchObject({ domain: "app.example.com", unavailable: true });
+
+    // The resume path's registration is visible through the same read.
+    await nginx.registerRoute({ domain: "app.example.com", tls: true, terminatesTlsLocally: true, targetUrl: "http://10.0.0.9:8080" });
+    state = await nginx.readRouteState("app.example.com");
+    expect(state).toMatchObject({ targetUrl: "http://10.0.0.9:8080" });
+    expect(state && "unavailable" in state && state.unavailable).toBeFalsy();
+
+    // No route at all → null.
+    await nginx.removeRoute("app.example.com");
+    await expect(nginx.readRouteState("app.example.com")).resolves.toBeNull();
+
+    // Corrupt sidecar under an existing conf → null (unclassifiable), not a throw.
+    files.set(`${SITES}/app-example-com.conf`, "server { listen 80; }");
+    files.set(`${SITES}/app-example-com.route.json`, "{ not json");
+    await expect(nginx.readRouteState("app.example.com")).resolves.toBeNull();
+  });
+
+  test("hasRoute tracks the vhost across register/remove", async () => {
+    const { nginx, files } = setup({});
+    await expect(nginx.hasRoute("app.example.com")).resolves.toBe(false);
+    await nginx.registerRoute({ domain: "app.example.com", tls: false, targetUrl: "http://127.0.0.1:3009" });
+    await expect(nginx.hasRoute("app.example.com")).resolves.toBe(true);
+    await nginx.removeRoute("app.example.com");
+    await expect(nginx.hasRoute("app.example.com")).resolves.toBe(false);
+  });
+});
+
 describe("NginxProvider path-only routes", () => {
   test.each([false, true])("returns 404 outside explicit paths (existing TLS cert: %s)", async (withCert) => {
     const { nginx, conf, files } = setup({ certDomains: withCert ? ["app.example.com"] : [] });
@@ -338,6 +670,74 @@ describe("NginxProvider path-only routes", () => {
     expect(config).not.toContain("proxy_pass undefined");
     expect(config).toContain("listen 443 ssl;");
     expect(JSON.parse(files.get(`${SITES}/app-example-com.route.json`)!)).toMatchObject({ notFound: true });
+  });
+});
+
+/**
+ * The proxied Connection header must FOLLOW the request, not be hardcoded:
+ * `Connection "upgrade"` on a plain POST tells strict RFC-faithful upstreams
+ * (Dart's shelf is the measured case) that the connection is being upgraded,
+ * and they refuse to read the request body — an app's login arriving EMPTY.
+ * The fix is the canonical nginx map, carried in the vhost's OWN prelude so the
+ * file defines every variable it references on any edge image.
+ */
+describe("NginxProvider proxied Connection header", () => {
+  test("sends Connection $connection_upgrade and defines it in the same file", async () => {
+    const { nginx, conf } = setup({ certDomains: ["app.example.com"] });
+    await nginx.registerRoute(OURS);
+    const c = conf("app-example-com")!;
+    expect(c).toContain("proxy_set_header Connection $connection_upgrade;");
+    expect(c).not.toContain('proxy_set_header Connection "upgrade"');
+    // The map rides in the vhost's own prelude — above the server block, so it
+    // lands at the http scope sites-enabled is included at.
+    expect(c).toContain("map $http_upgrade $connection_upgrade {");
+    expect(c.indexOf("map $http_upgrade")).toBeLessThan(c.indexOf("server {"));
+    // Exactly one map per FILE, even though a TLS vhost carries both the :80 and
+    // the :443 blocks — nginx accepts the redeclaration across files, but there
+    // is no reason to emit it twice in one.
+    expect(c.split("map $http_upgrade $connection_upgrade {").length - 1).toBe(1);
+    // The empty-branch matters as much as the default: an empty value REMOVES the
+    // header for plain requests instead of sending `Connection: ` verbatim.
+    expect(c).toContain("''      '';");
+  });
+
+  test("a redirecting host emits neither the header nor the map", async () => {
+    // Nothing proxies, so nothing may reference (or define) a proxying variable.
+    const { nginx, conf } = setup();
+    await nginx.registerRoute({
+      domain: "old.example.com",
+      tls: false,
+      targetUrl: "http://127.0.0.1:3009",
+      redirectHost: { target: "new.example.com", statusCode: 301 },
+    });
+    const c = conf("old-example-com")!;
+    expect(c).not.toContain("proxy_set_header Connection");
+    expect(c).not.toContain("map $http_upgrade");
+  });
+
+  test("a static route emits neither the header nor the map", async () => {
+    const { nginx, conf } = setup();
+    await nginx.registerRoute({
+      domain: "static.example.com",
+      tls: false,
+      staticRoot: "/opt/openship/static/site",
+    });
+    const c = conf("static-example-com")!;
+    expect(c).not.toContain("proxy_set_header Connection");
+    expect(c).not.toContain("map $http_upgrade");
+  });
+
+  test("vercel.json proxy locations inherit the header and the map", async () => {
+    const { nginx, conf } = setup();
+    await nginx.registerRoute({
+      domain: "app.example.com",
+      tls: false,
+      notFound: true,
+      proxyLocations: [{ pathPrefix: "/api", targetUrl: "http://10.0.0.2:9000" }],
+    });
+    const c = conf("app-example-com")!;
+    expect(c).toContain("proxy_set_header Connection $connection_upgrade;");
+    expect(c).toContain("map $http_upgrade $connection_upgrade {");
   });
 });
 

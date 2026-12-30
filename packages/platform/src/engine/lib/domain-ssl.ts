@@ -4,6 +4,7 @@ import type { Domain, Project } from "@repo/db";
 import type { ManualCert, Platform, SslProvider, SslResult, ProvisionCertOptions, DnsCertificateProvider } from "@repo/adapters";
 import {
   AppError,
+  ConflictError,
   ForbiddenError,
   ValidationError,
   NotFoundError,
@@ -17,6 +18,7 @@ import { platform } from "./platform-config";
 import { createProvisionLock } from "./provision-lock";
 import { withLiveProjectRuntimeMutation } from "./project-runtime-lock";
 import {
+  createServerDockerRuntime,
   disposePlatform,
   resolveDeploymentPlatform,
   type DeploymentMeta,
@@ -147,6 +149,8 @@ export interface DomainSslOptions {
   /** Restrict to a specific project (defense-in-depth; route layer
    *  already verified access). */
   projectId?: string;
+  /** Restrict to a specific discovery server (server-scoped domains). */
+  serverId?: string;
   /** Mail admin operations must resolve back to the server authorized at the boundary. */
   mailServerId?: string;
   /** Skip the "must be verified first" guard. Only the ACME-as-verification
@@ -168,6 +172,12 @@ export const LOCAL_ACME_SCOPE = "local";
 /** An SSL provider plus the ACME lock scope of the box it drives. */
 interface ResolvedSslProvider {
   ssl: SslProvider;
+  /**
+   * The SAME platform's routing surface — the box that serves the certificate
+   * is the box that owns the vhost, so vhost-conf signals (route activation
+   * proof, cert-path selection) resolve through it, never a second platform.
+   */
+  routing: Platform["routing"];
   /** {@link acmeIssueLockKey} scope — the serving server's id, or "local". */
   lockScope: string;
   /** Present only for a platform this operation resolved and must release. */
@@ -187,7 +197,29 @@ export const MAIL_DOMAIN_OWNER = "mail";
  */
 type SslOwner =
   | { kind: "project"; project: Project }
-  | { kind: "mail"; serverId: string; organizationId: string };
+  | { kind: "mail"; serverId: string; organizationId: string }
+  | {
+      kind: "server";
+      serverId: string;
+      organizationId: string;
+      isLocal: boolean;
+      workspaceId: string | null;
+    };
+
+/**
+ * Thrown by the server-domain TLS gate when the discovered backend cannot
+ * support a new ACME order right now: binding missing/suppressed, or the
+ * container is stopped/unobservable on a FRESH inspection. Callers treat this
+ * as "defer", never "failed": a deliberate stop retains certificate material,
+ * expiry and retry state (docs: "without treating a deliberate stop as a
+ * renewal failure").
+ */
+export class DiscoveryBackendUnavailableError extends AppError {
+  constructor(message: string) {
+    super(message, 409, "DISCOVERY_BACKEND_UNAVAILABLE");
+    this.name = "DiscoveryBackendUnavailableError";
+  }
+}
 
 /**
  * The mail server behind a `mail.<base>` hostname, or null when there isn't one.
@@ -243,6 +275,29 @@ async function resolveAuthorizedDomain(hostname: string, opts: DomainSslOptions)
 
   if (opts.mailServerId) throw new NotFoundError("Domain", hostname);
 
+  // Server-scoped discovery domains: the owner is the SERVER row. They never
+  // have a project (a projectId opt-in can never match, mirroring mail) and
+  // their verification is the first successful ACME issuance.
+  if (domainRecord.ownerType === "server") {
+    if (opts.projectId) throw new NotFoundError("Domain", hostname);
+    if (opts.serverId && domainRecord.serverId !== opts.serverId) throw new NotFoundError("Domain", hostname);
+    assertVerified(domainRecord, opts);
+    const server = domainRecord.serverId
+      ? await repos.server.get(domainRecord.serverId).catch((diagnosticFailure) => { observeCaughtError(diagnosticFailure, "platform/engine/lib/domain-ssl"); return undefined; })
+      : undefined;
+    if (!server?.organizationId) throw new NotFoundError("Domain", hostname);
+    return {
+      domainRecord,
+      owner: {
+        kind: "server",
+        serverId: server.id,
+        organizationId: server.organizationId,
+        isLocal: server.isLocal,
+        workspaceId: server.workspaceId,
+      } as SslOwner,
+    };
+  }
+
   const project = await repos.project.findById(domainRecord.projectId);
   if (!project) throw new NotFoundError("Domain", hostname);
 
@@ -274,7 +329,10 @@ async function withAuthorizedDomainRuntime<T>(
   mutate: (authorized: AuthorizedDomain) => Promise<T>,
 ): Promise<T> {
   const authorized = await resolveAuthorizedDomain(hostname, opts);
-  if (authorized.owner.kind === "mail") return mutate(authorized);
+  // Server-scoped discovery domains have no project lifecycle to race (the
+  // binding and domain outlive container churn; retirement is the reconciler's
+  // explicit job), so like mail they run directly.
+  if (authorized.owner.kind !== "project") return mutate(authorized);
 
   const result = await withLiveProjectRuntimeMutation(authorized.owner.project.id, async () => {
     const current = await resolveAuthorizedDomain(hostname, opts);
@@ -435,9 +493,102 @@ async function recoverIssuedCert(
 async function resolveSslOnly(
   meta: DeploymentMeta,
   organizationId: string,
-): Promise<Pick<ResolvedSslProvider, "ssl" | "ownedPlatform">> {
+): Promise<Pick<ResolvedSslProvider, "ssl" | "routing" | "ownedPlatform">> {
   const { platform } = await resolveDeploymentPlatform(meta, { organizationId });
-  return { ssl: platform.ssl, ownedPlatform: platform };
+  return { ssl: platform.ssl, routing: platform.routing, ownedPlatform: platform };
+}
+
+/**
+ * The server-domain ACME gate: a NEW certificate order may open only when the
+ * discovered backend is confirmed running on a FRESH inspection of the target
+ * engine — a cached running flag alone is insufficient (docs), and an order
+ * queued before a container stopped must not open (docs). Called INSIDE the
+ * per-hostname issue lock, right before certbot runs, so a stop racing the
+ * queue is still caught. Transport failures also defer: unknown inspection
+ * state waits for a successful inventory instead of burning an order.
+ */
+export async function assertDiscoveryBackendFresh(
+  owner: Extract<SslOwner, { kind: "server" }>,
+  hostname: string,
+): Promise<void> {
+  // Discovery disabled on this server: automatic issuance/renewal stops (docs:
+  // "Disabled bindings retain certificate files but stop automatic
+  // issuance/renewal"). The queue predicates already exclude it; this is the
+  // last line before an order for rows selected on stale eligibility.
+  const settings = await repos.discovery.getSettings(owner.serverId);
+  if (!settings?.enabled) {
+    throw new DiscoveryBackendUnavailableError(
+      `Discovery is disabled on this server; certificate issuance for ${hostname} is paused.`,
+    );
+  }
+  const binding = await repos.discovery.getBindingForDomain(owner.serverId, hostname);
+  if (
+    !binding ||
+    binding.observationStatus !== "observed" ||
+    !binding.containerRunning ||
+    !binding.containerId
+  ) {
+    throw new DiscoveryBackendUnavailableError(
+      `The discovered backend for ${hostname} is not running (state: ${binding?.observationStatus ?? "no binding"}); new certificate orders are paused until it starts.`,
+    );
+  }
+  let rt: Awaited<ReturnType<typeof createServerDockerRuntime>> | null = null;
+  try {
+    rt = await createServerDockerRuntime(owner.serverId, owner.organizationId);
+    const view = await rt.getDiscoveryContainerView(binding.containerId);
+    if (!view || !view.running) {
+      throw new DiscoveryBackendUnavailableError(
+        `The discovered container behind ${hostname} is not running right now; certificate issuance is deferred until it starts.`,
+      );
+    }
+  } catch (error) {
+    if (error instanceof DiscoveryBackendUnavailableError) throw error;
+    // Unreachable engine = unknown state: defer without failing the certificate.
+    observeCaughtError(error, "platform/engine/lib/domain-ssl");
+    throw new DiscoveryBackendUnavailableError(
+      `The discovery engine for ${hostname} could not be inspected (${safeErrorMessage(error)}); certificate issuance is deferred until the next successful inventory.`,
+    );
+  } finally {
+    await rt?.dispose().catch(() => {});
+  }
+}
+
+/**
+ * Re-read the CURRENT persisted TLS policy and wildcard intent under the
+ * final issuance lock. The dispatch gate in manageAuthorizedDomainSsl runs on
+ * a domain snapshot loaded BEFORE this hostname queued behind the
+ * per-hostname and per-box ACME locks — a policy can switch to Cloudflare
+ * Origin CA (or declare a wildcard source) while an ACME provision/renew
+ * waits. The guard must hold at the MOMENT the order opens, not at enqueue:
+ * this mirrors assertDiscoveryBackendFresh's under-lock recheck for provider
+ * intent, on both the provision and the renew path. Defers through the same
+ * durable vocabulary — material and retry state retained, nothing counted as
+ * failed, the (future) provider dispatch owns the domain from here.
+ */
+async function assertTlsPolicyStillAcmeEligible(
+  owner: Extract<SslOwner, { kind: "server" }>,
+  domainId: string,
+  hostname: string,
+): Promise<void> {
+  const current = await repos.domain.findById(domainId);
+  // Row gone while this job waited: the order has no owner to serve. The
+  // post-issuance persist would miss too — defer rather than issue into limbo.
+  if (!current) {
+    throw new DiscoveryBackendUnavailableError(
+      `The domain record for ${hostname} disappeared while issuance was queued; the order is deferred.`,
+    );
+  }
+  if (current.tlsProvider === "cloudflare-origin-ca") {
+    throw new DiscoveryBackendUnavailableError(
+      `The TLS policy for ${hostname} switched to Cloudflare Origin CA while this issuance waited; no Let's Encrypt order is opened. The domain waits for its provider dispatch.`,
+    );
+  }
+  const binding = await repos.discovery.getBindingForDomain(owner.serverId, hostname);
+  if (binding?.tlsDeclaredWildcard != null) {
+    throw new DiscoveryBackendUnavailableError(
+      `${hostname} requests the shared wildcard certificate ${binding.tlsDeclaredWildcard} (declared while this issuance waited); an exact-host certificate is never ordered as a fallback.`,
+    );
+  }
 }
 
 /** Release transports and the SSH hold after success, recovery, or failure. */
@@ -473,6 +624,18 @@ async function resolveSslProvider(owner: SslOwner): Promise<ResolvedSslProvider>
   // `lockScope` is the server id so mail issuance takes the same per-box ACME lock
   // as the apps sharing that edge (they contend for one standalone challenge port).
   if (owner.kind === "mail") {
+    const provider = await resolveSslOnly(
+      { serverId: owner.serverId } as DeploymentMeta,
+      owner.organizationId,
+    );
+    return { ...provider, lockScope: owner.serverId };
+  }
+
+  // Server-scoped discovery domains issue on their serving server's edge —
+  // the exact box the reconciler wrote the route to. Same per-box ACME lock
+  // scope as mail; no local fallback, or a remote domain's order would run
+  // against an edge that does not serve it.
+  if (owner.kind === "server") {
     const provider = await resolveSslOnly(
       { serverId: owner.serverId } as DeploymentMeta,
       owner.organizationId,
@@ -571,7 +734,8 @@ async function resolveSslProvider(owner: SslOwner): Promise<ResolvedSslProvider>
       `elsewhere (containerized API, remote deploy target, or a post-takeover host), this action ` +
       `may not reach the edge that serves the domain.`,
   );
-  return { ssl: platform().ssl, lockScope: LOCAL_ACME_SCOPE };
+  const localPlatform = platform();
+  return { ssl: localPlatform.ssl, routing: localPlatform.routing, lockScope: LOCAL_ACME_SCOPE };
 }
 
 export interface DnsHookScripts {
@@ -838,6 +1002,10 @@ export async function manageDomainSsl(
         await applyMailCertificate(authorized.owner.serverId, authorized.domainRecord.hostname);
       }
     } catch (error) {
+      // The server-domain ACME gate DEFERS (deliberate stop, unreadable engine):
+      // certificate material, expiry and retry state are retained untouched —
+      // never recorded as a failure (docs). Rethrow for the caller to skip.
+      if (error instanceof DiscoveryBackendUnavailableError) throw error;
       await repos.domain.recordSslFailure(
         authorized.domainRecord.id, safeErrorMessage(error), opts.action === "verify" ? "unknown" : "operation",
       );
@@ -882,6 +1050,29 @@ async function manageAuthorizedDomainSsl(
     return notLocalResult(domainRecord.hostname);
   }
 
+  // Interim managed-provider dispatch gate (docs/cloudflare-origin-ca-discovery-plan.md):
+  // until provider/source dispatch exists, this entrypoint is ACME-only. A
+  // server-scoped discovery domain whose desired provider is Cloudflare Origin
+  // CA — or whose binding declares an explicit wildcard certificate source —
+  // must never open an exact Let's Encrypt order: no ACME fallback for Origin
+  // CA, and no exact-host fallback for a wildcard source. Defer with the
+  // durable discovery-defer vocabulary (certificate material and retry state
+  // retained, the queue rotates, nothing is counted as renewed or failed).
+  // `verify` stays exempt: read-only inspection of installed material.
+  if (opts.action !== "verify" && owner.kind === "server") {
+    if (domainRecord.tlsProvider === "cloudflare-origin-ca") {
+      throw new DiscoveryBackendUnavailableError(
+        `Cloudflare Origin CA issuance for ${domainRecord.hostname} is not dispatched yet; the domain waits for its provider configuration instead of falling back to Let's Encrypt.`,
+      );
+    }
+    const declarationBinding = await repos.discovery.getBindingForDomain(owner.serverId, domainRecord.hostname);
+    if (declarationBinding?.tlsDeclaredWildcard != null) {
+      throw new DiscoveryBackendUnavailableError(
+        `${domainRecord.hostname} requests the shared wildcard certificate ${declarationBinding.tlsDeclaredWildcard}; wildcard source issuance is not dispatched yet, and an exact-host certificate is never ordered as a fallback.`,
+      );
+    }
+  }
+
   // Provision and Verify share the same read-before-issue gate and locks.
   // Stale SSL metadata must not open a new order when a usable cert is already
   // on the serving host, or require DNS credentials merely to rediscover it.
@@ -921,9 +1112,17 @@ async function manageAuthorizedDomainSsl(
             isDns ? { challenge: "dns-01" } : opts.challenge ? { challenge: opts.challenge } : {}),
           ...dnsHooks,
         };
-        return createProvisionLock(acmeIssueLockKey(lockScope)).run(() =>
-          executeSslAction(ssl, domainRecord.hostname, opts.action, provOpts),
-        );
+        // `renew` opens an ACME order exactly like provision: the server-domain
+        // gate runs INSIDE the per-box lock so a container that stopped while
+        // this hostname waited for the lock (or for the scheduler batch) cannot
+        // have its order opened anyway. Every order-opening path is gated.
+        return createProvisionLock(acmeIssueLockKey(lockScope)).run(async () => {
+          if (owner.kind === "server") {
+            await assertDiscoveryBackendFresh(owner, domainRecord.hostname);
+            await assertTlsPolicyStillAcmeEligible(owner, domainRecord.id, domainRecord.hostname);
+          }
+          return executeSslAction(ssl, domainRecord.hostname, opts.action, provOpts);
+        });
       });
       await persistSslResult(domainRecord.id, domainRecord.sslStatus, result);
       return result;
@@ -947,6 +1146,48 @@ async function manageAuthorizedDomainSsl(
  * SslResult ({verified} on success); propagates the summarized certbot failure
  * so the caller can surface an actionable "not yet" message. Persisted on exit.
  */
+/**
+ * PROVIDER-SWITCH bookkeeping after a successful server-domain ACME run:
+ * commit the letsencrypt provider inventory (releasing the replaced Origin CA
+ * certificate for cleanup) — but ONLY with POSITIVE proof of the desired
+ * provider, carrying the generation captured BEFORE issuance, fenced
+ * transactionally:
+ *
+ *  - PROOF: the result must be RENEWABLE — issued by a public ACME CA. The
+ *    ACME reuse path can hand back a still-valid ORIGIN CA certificate (it
+ *    was already on the edge), and issuer DISPLAY strings cannot be trusted
+ *    to distinguish (the bundled roots reduce to "CloudFlare, Inc." — a
+ *    pattern on them misses real labels and a pattern on "Cloudflare" would
+ *    match unrelated names). A non-renewable result is not proof; no commit.
+ *  - GENERATION: the caller passes the policy generation captured BEFORE the
+ *    order opened, INSIDE the issue lock. Reading the newest generation here
+ *    would authorize a stale result after an intervening Cloudflare
+ *    activation; the captured one refuses it.
+ *  - FENCE: the transaction re-checks server ownership, provider, and that
+ *    captured generation under the row lock.
+ */
+async function commitServerDomainActivation(
+  owner: Extract<SslOwner, { kind: "server" }>,
+  domainRecord: Domain,
+  result: SslResult,
+  expectedGeneration: number,
+): Promise<void> {
+  if (result.renewable !== true) return; // not provably Let's Encrypt material — never release inventory
+  const landed = await repos.domain.commitServerDomainProvider({
+    domainId: domainRecord.id,
+    provider: "letsencrypt",
+    expectedServerId: owner.serverId,
+    expectedTlsProvider: "letsencrypt",
+    expectedPolicyGeneration: expectedGeneration,
+  });
+  if (!landed) {
+    errorDiagnostics.warn(
+      "platform/engine/lib/domain-ssl",
+      `[domain-ssl] provider-switch inventory commit for ${domainRecord.hostname} was fenced out (policy or generation moved on); the newer activation owns the bookkeeping.`,
+    );
+  }
+}
+
 export async function provisionDomainCertForVerify(
   hostname: string,
   opts: {
@@ -985,19 +1226,29 @@ async function provisionAuthorizedDomainCert(
       domainRecord.sslChallenge === "dns-01" ||
       isWildcardHostname(domainRecord.hostname));
 
-    // Serialize issuance per-hostname, and re-check the cert INSIDE the lock.
-    // This closes the TOCTOU: two concurrent Verify hits (or Verify racing the
-    // renewal scheduler) both queue on the lock; the first issues, and the second
-    // — now inside the lock — sees the freshly-issued cert and reuses it instead
-    // of opening a second ACME order. The service-level fast-path in verifyDomain
-    // is only a cheap read-only optimization; THIS is the authoritative gate.
+    // Serialize issuance AND its activation bookkeeping per-hostname: one lock
+    // acquisition covers the issue decision, the order, the persistence, and
+    // the provider-switch commit. Releasing the lock between issuance and
+    // bookkeeping would let an intervening Cloudflare activation interleave —
+    // which is exactly why the commit fences on the generation captured BELOW,
+    // BEFORE the order opened (reading the newest generation at commit time
+    // would authorize a stale result).
     //
     // The nested per-box lock covers the OTHER collision: a different hostname on
     // the same box (the www sibling, the pending-SSL sweep) running certbot at the
     // same time and losing the race for the shared standalone port.
+    // The policy generation captured BEFORE the order opens (inside the lock)
+    // — the recovery path's commit fences on it too, hence the outer scope.
+    let capturedGeneration = 0;
     try {
-      const result = await createProvisionLock(sslIssueLockKey(domainRecord.hostname)).run(
+      return await createProvisionLock(sslIssueLockKey(domainRecord.hostname)).run(
         async () => {
+          // Capture the policy generation NOW — before any order — for the
+          // activation fence (server domains only; harmless otherwise).
+          if (owner.kind === "server") {
+            const policyNow = await repos.domain.getTlsPolicy(domainRecord.id);
+            capturedGeneration = policyNow?.tlsPolicyGeneration ?? 0;
+          }
           if (!opts.force) {
             const existing = await ssl.verifyCert(domainRecord.hostname).catch((diagnosticFailure) => {
               observeCaughtError(diagnosticFailure, "platform/engine/lib/domain-ssl");
@@ -1015,13 +1266,37 @@ async function provisionAuthorizedDomainCert(
             // fresh order is needed either. Explicit Renew retains its path.
             if (ssl.certificateManagement === "provider" && existing &&
               ["edge_invalid", "read_error", "pending"].includes(existing.reason ?? "")) return existing;
-            if (existing && certComfortablyValid(existing)) {
+            // REUSE must be provider-aware: for a server-owned domain, a
+            // healthy certificate that is NOT provably ACME-renewable may be
+            // the Cloudflare Origin CA certificate while the policy already
+            // says letsencrypt — a switch in flight. Returning it as success
+            // would end the switch WITHOUT ever requesting the replacement
+            // (the destructive relabel is prevented elsewhere; this is the
+            // silent no-op variant). Fall through to issuance — the under-lock
+            // eligibility gate still refuses orders for CF/wildcard intents.
+            // Operator-uploaded (manualSsl) certificates are exempt: they are
+            // legitimate final material and must not be replaced by ACME.
+            const reuseBlockedByProviderSwitch =
+              owner.kind === "server" &&
+              existing !== null &&
+              !("reason" in existing) &&
+              existing.renewable !== true &&
+              domainRecord.manualSsl !== true;
+            if (existing && certComfortablyValid(existing) && !reuseBlockedByProviderSwitch) {
               await ssl.activateCert?.(domainRecord.hostname);
               opts.onLog?.(
                 `A valid certificate is already present for ${domainRecord.hostname}` +
                   (existing.expiresAt ? ` (expires ${existing.expiresAt.slice(0, 10)})` : "") +
                   " — reusing it. No new certificate requested.",
               );
+              // The reused certificate may BE the Origin CA one (provider
+              // switch in flight): commitServerDomainActivation's positive
+              // proof (renewable) refuses to release its inventory.
+              await persistSslResult(domainRecord.id, domainRecord.sslStatus, existing);
+              if (owner.kind === "server" && existing.verified) {
+                await repos.domain.markServerDomainVerified(domainRecord.id).catch(() => {});
+                await commitServerDomainActivation(owner, domainRecord, existing, capturedGeneration);
+              }
               return existing;
             }
           }
@@ -1035,20 +1310,34 @@ async function provisionAuthorizedDomainCert(
           // Decided to issue (missing / near-expiry / forced): pass `force` so the
           // adapter runs certbot even when a stale cert file is present on disk —
           // otherwise its file-exists short-circuit would return the old cert and a
-          // near-expiry renewal would silently no-op.
-          return createProvisionLock(acmeIssueLockKey(lockScope)).run(() =>
-            ssl.provisionCert(domainRecord.hostname, {
+          // near-expiry renewal would silently no-op. The server-domain ACME gate
+          // runs INSIDE the per-box lock, immediately before the order: the
+          // container can stop while this hostname waited for the lock, and a
+          // queued order must not open for a backend that is no longer running.
+          const result = await createProvisionLock(acmeIssueLockKey(lockScope)).run(async () => {
+            if (owner.kind === "server") {
+              await assertDiscoveryBackendFresh(owner, domainRecord.hostname);
+              await assertTlsPolicyStillAcmeEligible(owner, domainRecord.id, domainRecord.hostname);
+            }
+            return ssl.provisionCert(domainRecord.hostname, {
               onLog: opts.onLog,
               force: true,
               ...(ssl.certificateManagement === "provider" ? {} : { challenge: isDns ? "dns-01" as const : "http-01" as const }),
               ...dnsHooks,
-            }),
-          );
+            });
+          });
+          // Activation bookkeeping INSIDE the hostname lock: persist, verify
+          // (ACME-as-verification), and the FENCED provider-switch commit.
+          await persistSslResult(domainRecord.id, domainRecord.sslStatus, result);
+          if (owner.kind === "server" && result.verified) {
+            await repos.domain.markServerDomainVerified(domainRecord.id).catch((diagnosticFailure) => {
+              observeCaughtError(diagnosticFailure, "platform/engine/lib/domain-ssl");
+            });
+            await commitServerDomainActivation(owner, domainRecord, result, capturedGeneration);
+          }
+          return result;
         },
       );
-
-      await persistSslResult(domainRecord.id, domainRecord.sslStatus, result);
-      return result;
     } catch (err) {
       observeCaughtError(err, "platform/engine/lib/domain-ssl");
       // This is the path that lost TLS: a cert was issued, the post-issue read threw,
@@ -1056,11 +1345,120 @@ async function provisionAuthorizedDomainCert(
       // {@link recoverIssuedCert}. Rethrows when issuance really failed, so the caller
       // still surfaces the summarized certbot cause.
       const recovered = await recoverIssuedCert(ssl, domainRecord, err);
+      if (owner.kind === "server" && recovered.verified) {
+        await repos.domain.markServerDomainVerified(domainRecord.id).catch(() => {});
+        // Recovery runs after the lock released — re-acquire it for the
+        // bookkeeping, still fenced on the captured generation.
+        await createProvisionLock(sslIssueLockKey(domainRecord.hostname))
+          .run(() => commitServerDomainActivation(owner, domainRecord, recovered, capturedGeneration))
+          .catch(() => {});
+      }
       opts.onLog?.(
         `A valid certificate for ${domainRecord.hostname} is present on the edge (expires ` +
           `${recovered.expiresAt.slice(0, 10)}) — recorded it, renewal is scheduled.`,
       );
       return recovered;
+    }
+  });
+}
+
+/**
+ * Install a SHARED wildcard certificate under its pattern directory. The
+ * wildcard pattern has NO domain row of its own — authorization runs through
+ * the REQUESTING CHILD (a discovered, enrolled domain on this server), while
+ * the material itself installs to certDir/<pattern> where every sibling
+ * resolves it through the parent-wildcard lookup. Verification reads the
+ * pattern through the provider directly (a child's read could return its own
+ * exact certificate). Recovery mirrors the exact flow: a staged pair whose
+ * fingerprint matches skips installation. MUST be called under the per-
+ * hostname lock of the PATTERN.
+ */
+export async function installSharedWildcardCert(
+  childHostname: string,
+  wildcard: string,
+  cert: ManualCert,
+  opts: { serverId: string; expectedFingerprint: string; children?: string[]; replaceCertbot?: boolean },
+): Promise<{ outcome: "installed" | "recovered"; result: SslResult }> {
+  const { owner } = await resolveAuthorizedDomain(childHostname, {
+    action: "provision",
+    allowUnverified: true,
+    serverId: opts.serverId,
+  });
+  if (owner.kind !== "server") {
+    throw new ForbiddenError("Shared wildcard installation is restricted to server-owned domains.");
+  }
+  await assertDiscoveryBackendFresh(owner, childHostname);
+  return withSslProvider(owner, async ({ ssl }) => {
+    if (!ssl.installSharedWildcardCert) {
+      throw new AppError(
+        `This server's edge provider cannot host shared wildcard certificates.`,
+        502,
+        "DISCOVERY_CERT_INSTALL_FAILED",
+      );
+    }
+    // Crash recovery probe: does the pattern directory already hold our pair?
+    const current = await ssl.verifyCert(wildcard);
+    const recovered = current.verified && current.fingerprint === opts.expectedFingerprint;
+    // ALWAYS run the install, even on a recovered pair: a crash between
+    // staging and activation leaves exactly this state — material present,
+    // child routes never switched. Re-staging identical material is harmless
+    // (snapshot + atomic stage), and the activation pass runs with rollback.
+    const result = await ssl.installSharedWildcardCert(wildcard, cert, {
+      children: opts.children,
+      replaceCertbot: opts.replaceCertbot,
+    });
+    if (!result.verified) {
+      throw new AppError(
+        `The shared certificate for ${wildcard} could not be installed; the previous certificate remains on the edge.`,
+        502,
+        "DISCOVERY_CERT_INSTALL_FAILED",
+      );
+    }
+    // Verify THROUGH the requesting child: the adapter re-registered child
+    // routes to inherit the pattern, so the child's own read must now report
+    // the shared fingerprint — proving children USE the wildcard, not merely
+    // that files exist under the pattern directory.
+    const serving = await ssl.verifyCert(childHostname);
+    if (!serving.verified || serving.fingerprint !== opts.expectedFingerprint) {
+      throw new AppError(
+        `The shared certificate for ${wildcard} installed, but ${childHostname} does not serve it yet; activation retries.`,
+        502,
+        "DISCOVERY_CERT_INSTALL_FAILED",
+      );
+    }
+    return { outcome: recovered ? "recovered" : "installed", result: { ...result, fingerprint: serving.fingerprint } };
+  });
+}
+
+/**
+ * Switch every sibling route of a SHARED wildcard certificate to serving it.
+ * Used on the REUSE path: the pattern directory is already healthy on the
+ * edge (proven through the requesting child), but a sibling whose route was
+ * never activated — newly enrolled, or superseded before its own operation
+ * ran — would stay without TLS forever, because its dispatch would REUSE and
+ * only commit database inventory. Authorized through the REQUESTING CHILD
+ * (the wildcard has no domain row); each activation re-registers that
+ * sibling's vhost with TLS and reloads, with the adapter's own rollback
+ * (a refused config test never reaches a reload).
+ */
+export async function activateSharedWildcardChildren(
+  childHostname: string,
+  wildcard: string,
+  siblings: string[],
+  opts: { serverId: string },
+): Promise<void> {
+  const { owner } = await resolveAuthorizedDomain(childHostname, {
+    action: "provision",
+    allowUnverified: true,
+    serverId: opts.serverId,
+  });
+  if (owner.kind !== "server") {
+    throw new ForbiddenError("Shared wildcard activation is restricted to server-owned domains.");
+  }
+  await assertDiscoveryBackendFresh(owner, childHostname);
+  return withSslProvider(owner, async ({ ssl }) => {
+    for (const sibling of siblings) {
+      await ssl.activateCert?.(sibling);
     }
   });
 }
@@ -1095,6 +1493,228 @@ export async function installDomainCert(
         return result;
       }),
     );
+  });
+}
+
+/**
+ * Re-activate the serving route for a discovered domain's certificate: an
+ * idempotent re-register that resolves the certificate NOW and reloads (a
+ * route already referencing the resolved material rewrites identical config).
+ * The TLS reuse paths need this because a certificate READ is resolved through
+ * certDir — an inherited parent-wildcard pair satisfies it even while the
+ * live vhost still serves the enrollment bootstrap pair — so only a
+ * re-register makes the route reference the material the inventory records.
+ * Read-only failures of the route lookup leave an absent route untouched
+ * (certificate-only enrollment is valid before the first apply).
+ */
+export async function activateServerDomainCert(
+  hostname: string,
+  opts: { serverId: string },
+): Promise<void> {
+  const { owner } = await resolveAuthorizedDomain(hostname, {
+    action: "provision",
+    allowUnverified: true,
+    serverId: opts.serverId,
+  });
+  if (owner.kind !== "server") {
+    throw new ForbiddenError("Server-domain certificate activation is restricted to server-owned domains.");
+  }
+  await assertDiscoveryBackendFresh(owner, hostname);
+  return withSslProvider(owner, async ({ ssl }) => {
+    await ssl.activateCert?.(hostname);
+  });
+}
+
+/**
+ * Read the certificate currently on the SERVER edge for a discovered domain
+ * (read-only, no lock): the rotation/repair decision's source of truth. The
+ * database's active inventory can lie after a server rebuild — the edge is
+ * what actually answers TLS. Returns the provider's SslResult (verified,
+ * fingerprint, reason taxonomy: "missing"/"invalid"/"read_error").
+ */
+export async function readServerDomainCert(
+  hostname: string,
+  opts: { serverId: string },
+): Promise<SslResult> {
+  const { owner } = await resolveAuthorizedDomain(hostname, {
+    action: "verify",
+    allowUnverified: true,
+    serverId: opts.serverId,
+  });
+  if (owner.kind !== "server") {
+    throw new ForbiddenError("Server-domain certificate reads are restricted to server-owned domains.");
+  }
+  return withSslProvider(owner, ({ ssl }) => ssl.verifyCert(hostname));
+}
+
+/**
+ * What the server edge's MANAGED vhost for a discovered domain is CONFIGURED
+ * to serve, compared against the expected certificate source — the
+ * route-activation proof the TLS lifecycle was missing. Material reads
+ * (`readServerDomainCert`, `manageDomainSsl("verify")`) resolve through the
+ * certificate DIRECTORY, so healthy files never prove the route selects them:
+ * a route still on its enrollment bootstrap pair, or pointing at an outdated
+ * exact/shared source, reads as healthy while visitors get the wrong
+ * certificate.
+ *
+ * The signal itself is a CONFIG-FILE inspection (`ssl_certificate` in the
+ * generated conf): it proves the configured selection, never what a running
+ * listener serves — callers must not word outcomes as listener verification.
+ * All answers stay distinguishable so callers can decide between "queue
+ * activation repair", "leave it alone", and "fall back to the files-only
+ * decision":
+ *
+ *  - "expected"         — the managed vhost selects the expected source
+ *                         (exact hostname, or the declared shared wildcard).
+ *  - "drifted"          — the managed vhost CONFIRMABLY selects another source
+ *                         (bootstrap, a foreign directory, an outdated path).
+ *  - "no_tls_listener"  — a managed vhost exists but has no ssl_certificate
+ *                         (an HTTP-only conf for a hostname whose TLS is ours).
+ *  - "no_route"         — no managed vhost at all. NOT drift: restoring a
+ *                         missing route is the repair sweep's own state, and
+ *                         activation would silently no-op (it re-registers
+ *                         from the sidecar, which is gone with the route).
+ *  - "unavailable"      — the serving edge keeps no generated config (cloud
+ *                         API, no-edge desktop): there is no signal, and the
+ *                         files-only decision of the caller's existing proof
+ *                         stands unchanged.
+ *  - "unproven"         — the conf exists but could not be read (transport).
+ *                         Never drift and never health — retryable, and the
+ *                         caller decides like its other unprovable reads.
+ *
+ * Transport failures are REPORTED, not thrown: this is a decision input, and
+ * callers already own the vocabulary for unprovable reads (queue durable work
+ * on the ensure path; skip this cycle on the periodic audit). Authorization
+ * and ownership failures (vanished row, foreign owner) still propagate.
+ */
+export type ServerDomainVhostCertProbe =
+  | { status: "expected" }
+  | { status: "drifted"; certPath: string }
+  | { status: "no_tls_listener" }
+  | { status: "no_route" }
+  | { status: "unavailable" }
+  | { status: "unproven" };
+
+export async function probeServerDomainVhostCert(
+  hostname: string,
+  opts: { serverId: string; expectedCertDomain: string },
+): Promise<ServerDomainVhostCertProbe> {
+  const { owner } = await resolveAuthorizedDomain(hostname, {
+    action: "verify",
+    allowUnverified: true,
+    serverId: opts.serverId,
+  });
+  if (owner.kind !== "server") {
+    throw new ForbiddenError("Server-domain vhost certificate reads are restricted to server-owned domains.");
+  }
+  return withSslProvider(owner, async (provider) => {
+    // Same platform, same resolution: the box that serves the certificate owns
+    // the vhost conf. No signal (cloud API, no-edge desktop) is a clean
+    // "unavailable" — never drift, and never a reason to queue repair work
+    // that could not be classified.
+    if (!provider.routing.readVhostCertSelection) return { status: "unavailable" };
+    try {
+      const selection = await provider.routing.readVhostCertSelection(hostname, {
+        expectedCertDomain: opts.expectedCertDomain,
+      });
+      if (selection === null) return { status: "no_route" };
+      if (selection.selection === "expected") return { status: "expected" };
+      if (selection.selection === "no_tls_listener") return { status: "no_tls_listener" };
+      return { status: "drifted", certPath: selection.certPath };
+    } catch (error) {
+      observeCaughtError(error, "platform/engine/lib/domain-ssl");
+      return { status: "unproven" };
+    }
+  });
+}
+
+/**
+ * Install an Origin CA certificate (candidate inventory) on the SERVER edge
+ * that serves a discovered domain — the discovery counterpart of
+ * installDomainCert, with the phases the queue's install dispatch needs:
+ *
+ *  1. AUTHORIZATION, fresh: the domain row is re-resolved NOW (owner must be
+ *     the server the operation claims; the row must still exist). This is the
+ *     immediate-before-install owner recheck, not the one from enqueue time.
+ *  2. BACKEND FRESHNESS: the same fresh-inspection gate ACME uses — a stopped
+ *     or unobservable discovered backend refuses installation (defer, not
+ *     fail).
+ *  3. CRASH RECOVERY: if the on-disk certificate already matches the
+ *     expected fingerprint, installation is SKIPPED — but files are not
+ *     proof of activation (a crash between staging and reload leaves the
+ *     staged pair unloaded), so recovery EXPLICITLY activates the matching
+ *     certificate before reporting success. The fingerprint comparison is
+ *     the proof that the pair is exactly our candidate (SHA-256).
+ *  4. INSTALLATION through the shared provider path with its snapshot +
+ *     rollback protection: a failed install restores the previous cert pair
+ *     and reload — working TLS is preserved, the caller defers, nothing in
+ *     the database advanced. Domain verification converges through the
+ *     activation commit (markActive sets verified with the inventory), so
+ *     both the fresh and recovery paths end identically.
+ *
+ * MUST be called while holding sslIssueLockKey(hostname) — the queue's
+ * dispatch holds it across issuance + installation; acquiring it here again
+ * would deadlock on the non-reentrant keyed mutex.
+ */
+export async function installDiscoveryServerCert(
+  hostname: string,
+  cert: ManualCert,
+  opts: {
+    /** Must match the domain row's serverId (ownership scope). */
+    serverId: string;
+    /** The candidate's SHA-256 fingerprint — the crash-recovery comparison. */
+    expectedFingerprint: string;
+  },
+): Promise<{ outcome: "installed" | "recovered"; result: SslResult }> {
+  const { owner } = await resolveAuthorizedDomain(hostname, {
+    action: "provision",
+    allowUnverified: true, // discovery verification is issuance-shaped; the queue owns eligibility
+    serverId: opts.serverId,
+  });
+  if (owner.kind !== "server") {
+    throw new ForbiddenError("Discovery certificate installation is restricted to server-owned domains.");
+  }
+  // Running-backend gate: same fresh-inspection contract as issuance.
+  await assertDiscoveryBackendFresh(owner, hostname);
+
+  return withSslProvider(owner, async ({ ssl }) => {
+    // Crash recovery BEFORE any disk write: does the on-disk pair match our
+    // candidate? Files alone are NOT proof of activation — a crash between
+    // staging and reload leaves the new files on disk while the edge still
+    // serves the old certificate. Recovery therefore EXPLICITLY activates
+    // (re-registers the route + reloads; idempotent) so the matching cert is
+    // genuinely live before the caller commits. A provider without
+    // activation cannot prove liveness — fall through to a full install.
+    const current = await ssl.verifyCert(hostname);
+    const onDiskMatches = current.verified && current.fingerprint && current.fingerprint === opts.expectedFingerprint;
+    if (onDiskMatches && ssl.activateCert) {
+      // Complete the interrupted renewal-ownership takeover BEFORE activating
+      // (mirrors writeCert's stage → remove renewal record → activate): a
+      // crash between staging and the removal otherwise leaves Certbot able
+      // to REPLACE the Origin CA certificate on its next run.
+      await ssl.takeoverRenewalOwnership?.(hostname);
+      await ssl.activateCert(hostname);
+      return { outcome: "recovered", result: current };
+    }
+    // Install (validate → snapshot → stage → activate, with rollback on any
+    // failure — the provider restores the previous pair and reload).
+    const result = await ssl.installCert(hostname, cert);
+    if (!result.verified) {
+      throw new AppError(
+        `The certificate for ${hostname} could not be installed; the previous certificate remains on the edge.`,
+        502,
+        "DISCOVERY_CERT_INSTALL_FAILED",
+      );
+    }
+    // Belt and braces: what was staged must be exactly the candidate.
+    if (result.fingerprint && result.fingerprint !== opts.expectedFingerprint) {
+      throw new AppError(
+        `The installed certificate for ${hostname} does not match the issued candidate; the previous certificate remains on the edge.`,
+        502,
+        "DISCOVERY_CERT_INSTALL_FAILED",
+      );
+    }
+    return { outcome: "installed", result };
   });
 }
 

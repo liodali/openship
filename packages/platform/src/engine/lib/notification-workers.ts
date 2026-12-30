@@ -41,6 +41,7 @@ import {
 } from "@repo/platform/engine/lib/notification-x";
 import { canReceiveNotification } from "./notification-access";
 import { notificationPreferenceAllows } from "./notification-preferences";
+import { isCpuSaturated, isLoopSaturated } from "./event-loop-pressure";
 
 /* ─── Render helpers ─────────────────────────────────────────────────────── */
 
@@ -666,6 +667,9 @@ export function processQueuedNotifications(): Promise<void> {
 export function startNotificationRunner(intervalMs = 5000): void {
   if (runnerInterval) return;
   runnerInterval = setInterval(() => {
+    // Advisory backpressure: queued sends are durable — deferring a tick under
+    // CPU/loop pressure delays delivery, it never loses it.
+    if (isCpuSaturated() || isLoopSaturated()) return;
     void processQueuedNotifications().catch((err) =>
       errorDiagnostics.error("platform/engine/lib/notification-workers", "[notification] runner tick failed:", err),
     );

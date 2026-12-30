@@ -60,6 +60,7 @@ export function serializeServer(
     hasStoredKeyMaterial: !!s.sshPrivateKey,
     sshJumpHost: s.sshJumpHost,
     sshTransport: s.sshTransport ?? "direct",
+    connectionNetwork: s.connectionNetwork ?? "default",
     sshArgs: s.sshArgs,
     createdAt: s.createdAt.toISOString(),
     // ISO country for the row's flag; null for hostnames/private IPs or until

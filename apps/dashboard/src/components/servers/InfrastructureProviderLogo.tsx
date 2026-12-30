@@ -2,9 +2,11 @@ import type { CloudAccountProvider, InfrastructureProviderId } from "@repo/core"
 import { AppLogo } from "@/components/AppLogo";
 import { cn } from "@/lib/utils";
 
-type ProviderId = InfrastructureProviderId | CloudAccountProvider;
+type ProviderId = InfrastructureProviderId | CloudAccountProvider | "contabo";
 // Branding is presentation data; supported providers still come from capabilities.
 // Both Hetzner profiles share a mark, with their network type shown by the selector.
+// "contabo" is a guide-only connection provider (see ssh-server-providers.ts) with
+// no infrastructure-catalog entry; its brand mark is still its own.
 const LOGOS = {
   oblien: "/provider-logos/oblien.svg",
   "hetzner-dedicated": "/provider-logos/hetzner.svg",
@@ -16,6 +18,7 @@ const LOGOS = {
   digitalocean: "/provider-logos/digitalocean.svg",
   ovh: "/provider-logos/ovh.svg",
   scaleway: "/provider-logos/scaleway.svg",
+  contabo: "/provider-logos/contabo.svg",
   custom: undefined,
 } satisfies Record<ProviderId, string | undefined>;
 

@@ -68,6 +68,12 @@ For DigitalOcean, create a custom-scoped token at
 comment field, so each record Openship creates is paired with a TXT ownership marker at
 `_openship-owner.<record name>`; only records with a matching marker are deleted when a domain is removed.
 
+For DigitalOcean, create a custom-scoped token at
+[cloud.digitalocean.com/account/api/tokens](https://cloud.digitalocean.com/account/api/tokens) with
+**domain:read**, **domain:create**, **domain:update** and **domain:delete**. DigitalOcean records have no
+comment field, so each record Openship creates is paired with a TXT ownership marker at
+`_openship-owner.<record name>`; only records with a matching marker are deleted when a domain is removed.
+
 <Callout title="The token is write-only from here on" type="warn">
 It is encrypted at rest (AES-256-GCM, key derived from `BETTER_AUTH_SECRET`) and no endpoint returns it —
 not in full and not as a prefix. `tokenMasked` is a fixed `••••••••`. Edit the connection in

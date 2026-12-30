@@ -13,6 +13,8 @@ interface DomainSwitcherProps {
   value: string;
   onChange: (hostname: string) => void;
   className?: string;
+  /** Panel alignment for the dropdown. "left" suits narrow containers like the project sidebar. */
+  align?: "left" | "right";
   /**
    * Offer an "All domains" entry, selected when `value` is empty.
    *
@@ -36,6 +38,7 @@ export function DomainSwitcher({
   value,
   onChange,
   className = "",
+  align = "right",
   allowAll = false,
 }: DomainSwitcherProps) {
   const { t } = useI18n();
@@ -49,7 +52,7 @@ export function DomainSwitcher({
     // One domain makes "all" and "that domain" the same set, so there is nothing to pick
     // between either way.
     return (
-      <span className={`truncate text-sm font-medium text-foreground ${className}`}>
+      <span title={unique[0] || undefined} className={`min-w-0 truncate text-sm font-medium text-foreground ${className}`}>
         {unique[0] || w.notConfigured}
       </span>
     );
@@ -84,7 +87,7 @@ export function DomainSwitcher({
       triggerClassName="inline-flex w-full max-w-full items-center gap-1.5 rounded-lg border border-border/50 bg-muted/30 px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted/50"
       trigger={
         <>
-          <span className="truncate">
+          <span className="truncate" title={current || undefined}>
             {current || (allowAll ? w.allDomains : w.selectDomain)}
           </span>
           <UiIcon name="chevron-down" className="size-3.5 shrink-0 text-muted-foreground" />

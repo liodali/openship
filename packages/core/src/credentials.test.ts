@@ -257,3 +257,46 @@ describe("CREDENTIAL_MASK", () => {
     expect(CREDENTIAL_MASK).not.toMatch(/[a-z0-9]/i);
   });
 });
+
+describe("tailscale connection", () => {
+  const provider = getCredentialProvider("tailscale")!;
+
+  it("is a network connection that lists machines, never a cloud account", () => {
+    // Its own capability: "server" means an account that can provision VMs, and
+    // listing the tailnet must not make Tailscale appear among those.
+    expect(provider.capability).toBe("network");
+    expect(credentialProvidersFor("network").map((p) => p.id)).toEqual(["tailscale"]);
+    expect(credentialProvidersFor("server").map((p) => p.id)).not.toContain("tailscale");
+    expect(provider.selector).toBeNull();
+  });
+
+  it("encrypts both secrets and keeps only the tailnet and client id readable", () => {
+    const split = splitCredentialValues(provider, {
+      tailnet: "tail.example.ts.net", clientId: "k1", clientSecret: "tskey-client-x", apiKey: "tskey-api-y",
+    });
+    expect(split.publicFields).toEqual({ tailnet: "tail.example.ts.net", clientId: "k1" });
+    expect(split.secrets).toEqual({ clientSecret: "tskey-client-x", apiKey: "tskey-api-y" });
+  });
+
+  it("accepts an OAuth client or an API token, and refuses everything else", () => {
+    const values = (v: Record<string, string>) => ({ tailnet: "-", ...v });
+    expect(validateCredentialValues(provider, values({ clientId: "k1", clientSecret: "s" }))).toEqual([]);
+    expect(validateCredentialValues(provider, values({ apiKey: "tskey-api" }))).toEqual([]);
+    // Neither: the generic "required" pass does not cover a choice between methods.
+    expect(validateCredentialValues(provider, values({}))).toContain("Enter an OAuth client or an API access token");
+    // Both at once is ambiguous about which one Openship would use.
+    expect(validateCredentialValues(provider, values({ clientId: "k1", clientSecret: "s", apiKey: "tskey-api" })))
+      .toContain("Use either an OAuth client or an API access token, not both");
+    // Half a pair is no method.
+    expect(validateCredentialValues(provider, values({ clientId: "k1" }))).toContain("Enter both the OAuth client ID and its secret");
+    expect(validateCredentialValues(provider, values({ clientSecret: "s" }))).toContain("Enter both the OAuth client ID and its secret");
+  });
+
+  it("lets an update keep the stored method when the secret is left blank", () => {
+    expect(validateCredentialValues(provider, { tailnet: "-", clientId: "k1" }, { existingSecretKeys: ["clientSecret"] })).toEqual([]);
+    expect(validateCredentialValues(provider, { tailnet: "-" }, { existingSecretKeys: ["apiKey"] })).toEqual([]);
+    expect(
+      validateCredentialValues(provider, { tailnet: "-", clientId: "k1", clientSecret: "s" }, { existingSecretKeys: ["apiKey"] }),
+    ).toContain("Use either an OAuth client or an API access token, not both");
+  });
+});

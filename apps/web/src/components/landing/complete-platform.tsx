@@ -133,6 +133,13 @@ export function CompletePlatform() {
               );
             })}
           </div>
+
+          <div className="cp-interfaces">
+            <span>{copy("Your workflow, your interface.")}</span>
+            <Link href="/features/dashboard-cli-desktop">{copy("Dashboard, desktop & CLI")}</Link>
+            <Link href="/features/api-sdk">API & SDK</Link>
+            <Link href="/features/ai-mcp">AI & MCP</Link>
+          </div>
         </div>
       </DarkSection>
     </section>

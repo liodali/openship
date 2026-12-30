@@ -371,4 +371,48 @@ describe("configuration transactions", () => {
     expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual(route(DOTTED, 3003));
     await expect(readFile(challenge)).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("keeps concurrent transactions on the same provider isolated after a rollback", async () => {
+    await nginx.registerRoute(route(DOTTED));
+    let release!: () => void;
+    let entered!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const reloading = new Promise<void>((resolve) => { entered = resolve; });
+    reload.mockImplementationOnce(async () => {
+      entered();
+      await pending;
+      throw new Error("first reload failed");
+    });
+    const first = expect(nginx.registerRoute(route(DOTTED, 3002))).rejects.toThrow("first reload failed");
+    await reloading;
+    const second = nginx.registerRoute(route(DOTTED, 3003));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(await readFile(routePath, "utf8")).toContain("127.0.0.1:3002");
+    release();
+    await Promise.all([first, second]);
+    expect(await readFile(routePath, "utf8")).toContain("127.0.0.1:3003");
+    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual(route(DOTTED, 3003));
+  });
+
+  it("a nested operation on another provider still acquires its own lock", async () => {
+    const otherSites = join(root, "other-sites");
+    const otherLock = vi.fn(async (fn: () => Promise<unknown>) => fn());
+    const other = new NginxProvider({
+      paths: { ...OPENRESTY_DEFAULT_PATHS, sitesDir: otherSites },
+      executor: rootChecked(executor, "test: isolated nested provider"),
+      pinPaths: true,
+      containerEdge: true,
+      configLock: { run: otherLock as <T>(fn: () => Promise<T>) => Promise<T> },
+    });
+    // The second provider is called while the first provider's config context
+    // is active. Sharing storage must not make its lock look reentrant too.
+    reload.mockImplementationOnce(async () => {
+      await other.registerRoute(route("other.example.com", 4000));
+      return "";
+    });
+    await nginx.registerRoute(route(DOTTED));
+    expect(otherLock).toHaveBeenCalledTimes(1); // nested reload reuses ONLY its own lock
+    expect(await readFile(join(otherSites, "other-example-com.conf"), "utf8")).toContain("127.0.0.1:4000");
+    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual(route(DOTTED));
+  });
 });

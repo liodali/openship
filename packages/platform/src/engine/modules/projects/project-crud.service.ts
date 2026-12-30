@@ -2201,6 +2201,11 @@ async function updateProjectUnlocked(
     if (iconUrl !== null && !isImageUrl(iconUrl)) throw new ValidationError("Icon URL must be an HTTP or HTTPS URL without credentials.");
     update.iconUrl = iconUrl;
   }
+  if (data.iconUrl !== undefined) {
+    const iconUrl = typeof data.iconUrl === "string" ? data.iconUrl.trim() || null : data.iconUrl;
+    if (iconUrl !== null && !isImageUrl(iconUrl)) throw new ValidationError("Icon URL must be an HTTP or HTTPS URL without credentials.");
+    update.iconUrl = iconUrl;
+  }
   Object.assign(update, runtimeProjectUpdate(p, update));
   assertRuntimeVersionTarget({ ...p, ...update });
   await assertProjectBuildUpdate(p, update);

@@ -85,6 +85,15 @@ describe("dashboard proxy middleware", () => {
     expect(new URL(response.headers.get("location")!).searchParams.get("returnTo")).toBe(destination);
   });
 
+  it.each(["/library", "/library/migrate", "/library/migrate?from=railway", "/library/migrate?from=vercel", "/library/migrate?from=server"])(
+    "retains the library entry %s through login", (destination) => {
+      const response = proxy(new NextRequest(`https://app.openship.io${destination}`));
+      const login = new URL(response.headers.get("location")!);
+      expect(login.pathname).toBe("/login");
+      expect(login.searchParams.get("returnTo")).toBe(destination);
+    },
+  );
+
   it.each([
     "/support?new=1",
     "/billing/payment?organizationId=org_one&workspaceId=ws_one",

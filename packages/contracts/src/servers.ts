@@ -169,6 +169,8 @@ const connectionFields = {
       Type.Literal("password"),
       Type.Literal("key"),
       Type.Literal("agent"),
+      /** Tailscale SSH: no credential; the tailnet's SSH policy decides. */
+      Type.Literal("tailscale"),
       Type.Literal(""),
       Type.Null(),
     ]),
@@ -180,6 +182,9 @@ const connectionFields = {
   sshKeyPassphrase: Type.Optional(nullableString),
   sshJumpHost: Type.Optional(nullableString),
   sshTransport: Type.Optional(Type.Union([Type.Literal("direct"), Type.Literal("cloudflare")])),
+  /** Network layer for the direct SSH dial. "tailscale" = the host is a tailnet
+   *  address (100.64.0.0/10 or MagicDNS); SSH credentials are unchanged. */
+  connectionNetwork: Type.Optional(Type.Union([Type.Literal("default"), Type.Literal("tailscale")])),
   sshArgs: Type.Optional(nullableString),
 };
 export const SshServerInputSchema = Type.Object(
@@ -232,6 +237,43 @@ export type SshServerInput = Static<typeof SshServerInputSchema>;
 export type CreateServerInput = Static<typeof CreateServerInputSchema>;
 export type UpdateServerInput = Static<typeof UpdateServerInputSchema>;
 
+/** One machine of the connected Tailscale tailnet, as the Add Server picker lists it. */
+export const TailscaleDeviceSchema = Type.Object({
+  id: Type.String(),
+  /** MagicDNS name; empty when the device has none. */
+  name: Type.String(),
+  hostname: Type.String(),
+  addresses: Type.Array(Type.String()),
+  v4: nullableString,
+  os: Type.String(),
+  /** Recently connected to the Tailscale control server — not proof of an SSH route. */
+  online: Type.Boolean(),
+  lastSeen: nullableString,
+  tags: Type.Array(Type.String()),
+  authorized: Type.Boolean(),
+  blocksIncomingConnections: Type.Boolean(),
+  isExternal: Type.Boolean(),
+  /** Only the full device record carries this: native Tailscale SSH answers port 22. */
+  sshEnabled: Type.Optional(Type.Boolean()),
+  /** A server row in this organization that already dials this machine. */
+  registeredServerId: Type.Optional(Type.String()),
+  /** This machine is the controller itself: shown as "current", never offered. */
+  isController: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
+export type TailscaleDevice = Static<typeof TailscaleDeviceSchema>;
+
+/** `connected: false` means no Tailscale account is connected for this organization. */
+export const TailscaleInventorySchema = Type.Union([
+  Type.Object({ connected: Type.Literal(false) }, { additionalProperties: false }),
+  Type.Object({
+    connected: Type.Literal(true),
+    credentialId: Type.String(),
+    tailnet: Type.String(),
+    devices: Type.Array(TailscaleDeviceSchema),
+  }, { additionalProperties: false }),
+]);
+export type TailscaleInventory = Static<typeof TailscaleInventorySchema>;
+
 /** Local server annotation; the full connection diagnosis belongs to reachability. */
 export const HostChannelSchema = Type.Object(
   {
@@ -275,6 +317,7 @@ const serverFields = {
   createdAt: Type.String(),
   country: nullableString,
   sshTransport: Type.Union([Type.Literal("direct"), Type.Literal("cloudflare")]),
+  connectionNetwork: Type.Union([Type.Literal("default"), Type.Literal("tailscale")]),
   connection: Type.Optional(Type.Union([Type.Literal("local"), Type.Literal("ssh"), Type.Literal("cloud"), Type.Literal("oblien")])),
   managed: Type.Optional(Type.Union([CloudWorkspaceSchema, Type.Null()])),
   terminalSessionLimit: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -466,6 +509,8 @@ export const ServerComponentSchema = Type.Object({
   healthy: Type.Boolean(),
   message: Type.String(),
   optional: Type.Optional(Type.Boolean()),
+  /** The engine actually found behind the component ("docker" | "podman"). */
+  engine: Type.Optional(Type.String()),
 });
 export const CheckServerInputSchema = Type.Object(
   { components: Type.Optional(Type.Array(Type.String())) },

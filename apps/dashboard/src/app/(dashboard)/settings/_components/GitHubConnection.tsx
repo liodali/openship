@@ -349,6 +349,13 @@ export function GitHubConnection({ embedded = false, onManageClone }: {
             {t.onboarding.loading.retry}
           </Button>
         </div>
+      ) : statusError ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p role="alert" className="text-sm text-muted-foreground">{statusError}</p>
+          <Button type="button" size="sm" variant="secondary" onClick={() => void loadStatus(true)}>
+            {t.onboarding.loading.retry}
+          </Button>
+        </div>
       ) : anyConnected ? (
         <div className="space-y-4">
           {credentialProblem}

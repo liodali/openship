@@ -338,7 +338,7 @@ export function DomainsTab({
               records={p.records}
               domain={p.domain}
               title={interpolate(t.emailsAdmin.domains.pendingTitle, { domain: p.domain })}
-              description={
+              description={managed ? t.emails.cloudClient.domainWizard.cutover :
                 <>
                   {t.emailsAdmin.domains.pendingDescBefore}
                   <strong>{p.domain}</strong>

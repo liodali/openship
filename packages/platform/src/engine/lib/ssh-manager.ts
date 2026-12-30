@@ -49,10 +49,18 @@ import { formatDuration, systemDebug } from "./system-debug";
 import { decryptSecretField } from "./credential-encryption";
 import { operatorSshKeyRoots, resolveSafeSshKeyPath } from "./ssh-key-path";
 import { isLocalHostRow } from "./box-org";
-import { assertOperatorSshAccess } from "./operator-ssh-access";
-import { assertSshDestination, normalizeSshTransport, parseSshTuningArgs, safeErrorMessage } from "@repo/core";
+import { assertOperatorSshAccess, mayUseOperatorIdentity } from "./operator-ssh-access";
+import {
+  assertSshDestination,
+  isTailscaleSshAuth,
+  normalizeSshConnectionNetwork,
+  normalizeSshTransport,
+  parseSshTuningArgs,
+  safeErrorMessage,
+  TAILSCALE_SSH_PORT,
+} from "@repo/core";
 import { assertNativeSshSettings } from "../native/execution-policy";
-import { resolvePinnedHost } from "./ssrf-guard";
+import { resolvePinnedHost, resolveTailnetHost } from "./ssrf-guard";
 import { AppError } from "@repo/core";
 
 // ─── Shared SSH config builder ───────────────────────────────────────────────
@@ -74,6 +82,7 @@ export interface SshSettingsInput {
   sshKeyPassphrase?: string | null;
   sshJumpHost?: string | null;
   sshTransport?: string | null;
+  connectionNetwork?: string | null;
   sshArgs?: string | null;
 }
 
@@ -98,6 +107,8 @@ export async function buildSshConfig(
   };
   const transport = normalizeSshTransport(settings.sshTransport);
   if (transport !== "direct") config.sshTransport = transport;
+  const connectionNetwork = normalizeSshConnectionNetwork(settings.connectionNetwork);
+  if (connectionNetwork !== "default") config.connectionNetwork = connectionNetwork;
 
   // Jump host / extra args are honored by the system-ssh path (agent auth).
   if (settings.sshJumpHost?.trim()) config.sshJumpHost = settings.sshJumpHost.trim();
@@ -113,6 +124,16 @@ export async function buildSshConfig(
         (!settings.sshHostKey && !options?.trustOnFirstUse)) {
       throw new AppError("Customer-owned servers require direct SSH with a password or uploaded private key", 400, "INVALID_MIGRATION_CONNECTION");
     }
+    if (connectionNetwork !== "default") {
+      // Hosted control planes have no authorized connector into an operator's
+      // tailnet; one tenant's routing must never serve another tenant. Refuse
+      // the capability rather than quietly dialing from the SaaS network.
+      throw new AppError(
+        "Tailscale connections are a self-hosted capability. Hosted servers use their provider or public address.",
+        400,
+        "TAILSCALE_CAPABILITY_UNAVAILABLE",
+      );
+    }
     config.host = (await resolvePinnedHost(settings.sshHost)).ip;
     const pinnedKey = settings.sshHostKey;
     config.hostVerifier = pinnedKey ? key => {
@@ -120,6 +141,13 @@ export async function buildSshConfig(
         return "SHA256:" + createHash("sha256").update(key).digest("base64").replace(/=+$/, "") === pinnedKey;
       return key.toString("base64") === pinnedKey;
     } : options!.trustOnFirstUse;
+  } else if (connectionNetwork === "tailscale") {
+    // Self-hosted operator-approved tailnet connection. Resolve through the
+    // dedicated tailnet policy (peer addresses only, rebind-refusing) and pin
+    // the dial IP on EVERY reconnect — the saved sshHost may be a MagicDNS
+    // name, and a second lookup must not follow it somewhere else. Host-key
+    // verification stays exactly where it was.
+    config.host = (await resolveTailnetHost(settings.sshHost)).ip;
   }
 
   if (settings.sshAuthMethod === "password" && settings.sshPassword) {
@@ -173,8 +201,30 @@ export async function buildSshConfig(
     config.useSystemSsh = true;
     const sock = await resolveSshAuthSock();
     if (sock) config.sshAgent = sock;
+  } else if (isTailscaleSshAuth(settings.sshAuthMethod)) {
+    // Tailscale SSH. The destination's tailscaled is the SSH server on the
+    // tailnet address and authenticates by tailnet identity, so nothing is
+    // decrypted and nothing is dialed with a credential: the client offers
+    // only SSH's "none" method. The tailnet's SSH policy — never anything
+    // stored on this row — decides whether that is accepted. Tailscale SSH
+    // listens on port 22 of the tailnet address only, whatever port the
+    // machine's ordinary sshd uses.
+    if (connectionNetwork !== "tailscale") {
+      throw new AppError("Tailscale SSH is only available on a Tailscale connection.", 400, "INVALID_SSH_AUTH_METHOD");
+    }
+    config.tailscaleSsh = true;
+    config.port = TAILSCALE_SSH_PORT;
   } else {
     return null;
+  }
+
+  // Whether this connection may use the controller's own tailnet membership —
+  // the same gate that decided whether it could be a Tailscale connection at
+  // all. The dial enforces it: a connection without it refuses a tailnet
+  // address, however that was spelled, so one typed under the default
+  // connection with a password attached gets no further.
+  if (!env.CLOUD_MODE) {
+    config.tailnetAuthorized = await mayUseOperatorIdentity(settings.organizationId, options?.localBootstrap);
   }
 
   return config;
@@ -1010,9 +1060,13 @@ export class SshConnectionManager {
     const endpoint = { target: `${server.sshUser ?? "root"}@${host}:${port}`, host, port };
     if (inCooldown) return { reachable: false, code: "cooldown", ...endpoint };
 
-    if (server.sshTransport === "cloudflare" || server.sshJumpHost?.trim() || server.sshAuthMethod === "agent") {
+    if (server.sshTransport === "cloudflare" || server.sshJumpHost?.trim() || server.sshAuthMethod === "agent" ||
+        server.sshAuthMethod === "tailscale") {
       // An Access application answers HTTPS and a bastion has its own endpoint.
       // Prove the saved SSH route instead of declaring a blocked public :22 offline.
+      // Tailscale SSH too: its server accepts the TCP connection and the key
+      // exchange even when the tailnet policy refuses the login, so only the
+      // real handshake tells "reachable and allowed" from "reachable, refused".
       try {
         await this.withExecutor(serverId, executor => executor.exec("true", { timeout: timeoutMs }));
         return { reachable: true, code: "ok" };
@@ -1024,10 +1078,15 @@ export class SshConnectionManager {
 
     // Apply the same destination policy as SSH on every new dial. Passing the
     // validated address (not the hostname) prevents a second DNS lookup rebinding
-    // this diagnostic to the SaaS control plane or its private network.
-    const dialHost = env.CLOUD_MODE || server.purpose === "migration_source"
-      ? (await resolvePinnedHost(host)).ip
-      : host;
+    // this diagnostic to the SaaS control plane or its private network. A
+    // tailscale row resolves through the tailnet policy for the same reason:
+    // the probe must test the route the deployment dials, not re-resolve the
+    // MagicDNS name into whatever answers this second.
+    const dialHost = server.connectionNetwork === "tailscale"
+      ? (await resolveTailnetHost(host)).ip
+      : env.CLOUD_MODE || server.purpose === "migration_source"
+        ? (await resolvePinnedHost(host)).ip
+        : host;
     const ok = await probeTcp(dialHost, port, timeoutMs);
     if (ok) this.recordSuccess(serverId);
     else this.recordFailure(serverId);

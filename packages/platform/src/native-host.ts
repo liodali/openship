@@ -55,6 +55,7 @@ import { ReferralOperationSchemas } from "@repo/contracts";
 import type { PlatformReferralOperations } from "./referrals";
 import type { PlatformBillingOperations } from "./billing";
 import type { PlatformBackupOperations } from "./backups";
+import type { PlatformDiscoveryOperations } from "./discovery";
 import { BackupProjectSchemas, BackupPolicySchemas, BackupRunSchemas, BackupRestoreSchemas } from "@repo/contracts";
 import { BackupDestinationCollectionSchemas, BackupDestinationResourceSchemas } from "@repo/contracts";
 import { AppCollectionSchemas, AppResourceSchemas } from "@repo/contracts";
@@ -311,6 +312,20 @@ export async function createNativePlatform(value: NativePlatformOptions): Promis
     openRunStream: (ctx, id, settings = {}) => openStreamValues<DeploymentEvent>("backups.run", ctx, [id], settings.signal),
     openRestoreStream: (ctx, id, settings = {}) => openStreamValues<DeploymentEvent>("backups.restore", ctx, [id], settings.signal),
   };
+  const discovery: PlatformDiscoveryOperations = {
+    configure: (ctx, id, input) => call("discovery.configure", ctx, id, input),
+    status: (ctx, id) => call("discovery.status", ctx, id),
+    getService: (ctx, id, input) => call("discovery.getService", ctx, id, input),
+    rescan: (ctx, id) => call("discovery.rescan", ctx, id),
+    ensureServiceTls: (ctx, id, input) => call("discovery.ensureServiceTls", ctx, id, input),
+    getServerTlsSettings: (ctx, id) => call("discovery.getServerTlsSettings", ctx, id),
+    configureServerTls: (ctx, id, input) => call("discovery.configureServerTls", ctx, id, input),
+    getServiceTls: (ctx, id, input) => call("discovery.getServiceTls", ctx, id, input),
+    setServiceTls: (ctx, id, input) => call("discovery.setServiceTls", ctx, id, input),
+    suppress: (ctx, id, input) => call("discovery.suppress", ctx, id, input),
+    unsuppress: (ctx, id, input) => call("discovery.unsuppress", ctx, id, input),
+    forget: (ctx, id, input) => call("discovery.forget", ctx, id, input),
+  };
   return Object.freeze({
     instanceId: options.instanceId, operator,
     resolveScope: (...args) => call("scope", ...args),
@@ -343,6 +358,7 @@ export async function createNativePlatform(value: NativePlatformOptions): Promis
     system: Object.freeze(Object.fromEntries([...Object.keys(SystemOperationSchemas), "info"].map(name => [name, (...args: unknown[]) => call(`system.${name}`, ...args)]))) as PlatformSystemOperations,
     apps: Object.freeze(Object.fromEntries(Object.keys({ ...AppCollectionSchemas, ...AppResourceSchemas }).map(name => [name, (...args: unknown[]) => call(`apps.${name}`, ...args)]))) as PlatformAppOperations,
     backupDestinations: Object.freeze(Object.fromEntries(Object.keys({ ...BackupDestinationCollectionSchemas, ...BackupDestinationResourceSchemas }).map(name => [name, (...args: unknown[]) => call(`backupDestinations.${name}`, ...args)]))) as PlatformBackupDestinationOperations,
+    discovery: Object.freeze(discovery),
     start: () => call<void>("start"),
     close(settings: NativeCloseOptions = {}) {
       if (settings.mode !== undefined && settings.mode !== "drain") return Promise.reject(new ValidationError("Native close supports drain mode"));

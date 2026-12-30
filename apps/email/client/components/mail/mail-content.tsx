@@ -25,7 +25,6 @@ export function MailContent({ id, html, senderEmail }: MailContentProps) {
   const [temporaryImagesEnabled, setTemporaryImagesEnabled] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const shadowRootRef = useRef<ShadowRoot | null>(null);
-  const { resolvedTheme } = useTheme();
   const trpc = useTRPC();
 
   const { mutateAsync: saveUserSettings } = useMutation({

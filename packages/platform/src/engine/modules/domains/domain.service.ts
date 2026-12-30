@@ -111,6 +111,29 @@ export async function listDomains(ctx: RequestContext, projectId: string) {
 }
 
 /**
+ * The org-wide edge inventory for /domains. Rows come from the same routing
+ * state the edge's vhosts are generated from. Restricted tokens and restricted
+ * roles see only domains of projects they can read — the same rule the
+ * projects list applies, enforced per project here.
+ */
+export async function listAllDomains(ctx: RequestContext) {
+  const rows = await repos.domain.listInventoryByOrganization(ctx.organizationId);
+  if (!ctx.tokenScope && ctx.role !== "restricted") return rows;
+  const allowed = new Set<string>();
+  for (const row of rows) {
+    if (row.projectId && !allowed.has(row.projectId)) {
+      const permitted = await authorization.checkPermissionOnResource(ctx, {
+        resourceType: "project",
+        resourceId: row.projectId,
+        action: "read",
+      });
+      if (permitted) allowed.add(row.projectId);
+    }
+  }
+  return rows.filter((row) => row.projectId && allowed.has(row.projectId));
+}
+
+/**
  * Read ONE domain's live verify + SSL state. The recovery read for any flow that
  * lost its result mid-run — a verify whose SSE stream dropped before the terminal
  * event still finished server-side, and this is how the UI learns that instead of
@@ -1879,6 +1902,41 @@ type CloudDnsDestination =
   | { kind: "managed"; workspaceId: string }
   | { kind: "connected"; server: Server };
 
+/**
+ * The managed workspace DNS should be configured against for THIS project (and
+ * an explicitly selected server), or null when DNS belongs to the operator's
+ * own provider. Ordering rules: an explicit server selection must MATCH the
+ * project's workspace, a selected stage of the live release must not have moved
+ * workspaces, and a server answer outranks the billing-owner default.
+ */
+async function managedDnsWorkspaceId(organizationId: string, project?: Project, serverId?: string): Promise<string | null> {
+  if (serverId) {
+    const workspaceId = (await workspaceForServer(organizationId, serverId)).workspace?.id ?? null;
+    if (project?.workspaceId && workspaceId !== project.workspaceId)
+      throw new AppError("Choose the project's managed server to configure DNS.", 409, "CLOUD_WORKSPACE_TARGET_CONFLICT");
+    return workspaceId;
+  }
+  if (project?.workspaceId) return project.workspaceId;
+  if (project?.serverId) return (await workspaceForServer(organizationId, project.serverId)).workspace?.id ?? null;
+
+  if (project) {
+    const release = await findActiveDeployment(project);
+    const target = release?.meta as { serverId?: string; managedWorkspaceId?: string; deployTarget?: string } | null;
+    if (target?.serverId) {
+      const workspaceId = (await workspaceForServer(organizationId, target.serverId)).workspace?.id;
+      if (target.managedWorkspaceId && target.managedWorkspaceId !== workspaceId)
+        throw new AppError("The active deployment's managed server changed. Select a server before configuring DNS.", 409, "CLOUD_WORKSPACE_TARGET_CONFLICT");
+      if (workspaceId || target.deployTarget !== "cloud") return workspaceId ?? null;
+    } else if (target?.managedWorkspaceId) {
+      return (await requireCloudWorkspace(organizationId, target.managedWorkspaceId)).id;
+    }
+  } else {
+    const owner = await cloudBillingOwner(organizationId);
+    if (owner.workspaceId) return owner.workspaceId;
+  }
+  throw new AppError("Choose a managed server before setting up this domain's DNS.", 409, "CLOUD_DOMAIN_SERVER_REQUIRED");
+}
+
 async function resolveCloudDnsDestination(
   organizationId: string,
   project?: Project,
@@ -2044,6 +2102,18 @@ async function buildRecords(
       } catch (error) {
         observeCaughtError(error, "platform/engine/modules/domains/domain.service");
         throw new AppError(`Couldn't check the DNS records for ${hostname}. Please retry.`, 502, "CLOUD_DOMAIN_DNS_UNAVAILABLE");
+      }
+    }
+    if (organizationId) {
+      const workspaceId = await managedDnsWorkspaceId(organizationId, project, targetServerId);
+      if (workspaceId) {
+        try {
+          const hostnames = wwwHostname ? [hostname, wwwHostname] : [hostname];
+          return { mode: "cloud", records: await managedDnsRecords(organizationId, workspaceId, hostnames) };
+        } catch (error) {
+          observeCaughtError(error, "platform/engine/modules/domains/domain.service");
+          throw new AppError(`Couldn't check the DNS records for ${hostname}. Please retry.`, 502, "CLOUD_DOMAIN_DNS_UNAVAILABLE");
+        }
       }
     }
     let cnameTarget: string | null = null;

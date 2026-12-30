@@ -13,6 +13,8 @@ export * from "./volumes";
 export * from "./compose-namespace";
 export * from "./compose-spec";
 export * from "./container-hosts";
+export * from "./discovery-config";
+export * from "./discovery-tls";
 export * from "./env-file";
 export * from "./env-phase";
 export * from "./object-storage";

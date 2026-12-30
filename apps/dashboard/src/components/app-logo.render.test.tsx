@@ -38,6 +38,24 @@ describe("shared app logo", () => {
     expect(host.querySelector("img")?.className).not.toContain("bg-white");
   });
 
+  it("flips a near-black monochrome mark on the dark and dim themes, and leaves colored marks alone", async () => {
+    // Tailscale's nine dots arrive from simpleicons in #242424. On a dark tile
+    // that is invisible, so they invert to near-white there — and only there.
+    await act(async () => root.render(<AppLogo slug="tailscale" />));
+    const tailscale = host.querySelector("img")!;
+    expect(tailscale.getAttribute("src")).toBe("https://cdn.simpleicons.org/tailscale");
+    expect(tailscale.classList.contains("dark:invert")).toBe(true);
+    expect(tailscale.classList.contains("dim:invert")).toBe(true);
+
+    // A mark in its brand color reads on both themes; inverting it would recolor it.
+    await act(async () => root.render(<AppLogo slug="hetzner" />));
+    expect(host.querySelector("img")?.className).not.toContain("invert");
+
+    // On a fixed light surface the caller can opt out of the flip.
+    await act(async () => root.render(<AppLogo slug="tailscale" invertOnDark={false} />));
+    expect(host.querySelector("img")?.className).not.toContain("invert");
+  });
+
   it("uses a fallback for an image that already failed before hydration", async () => {
     // A completed but undecodable image represents a missed pre-hydration error.
     vi.spyOn(HTMLImageElement.prototype, "complete", "get").mockReturnValue(true);

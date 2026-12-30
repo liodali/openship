@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PassThrough } from "node:stream";
 
 import { DockerEdgeExecutor } from "./docker-edge-executor";
@@ -39,6 +39,10 @@ function fakeDocker(opts: { exitCode?: number; stdout?: string; stderr?: string 
   };
   return { docker: docker as never, startOpts };
 }
+
+afterEach(() => {
+  vi.useRealTimers(); // safety net for the deadline tests' fake timers
+});
 
 describe("DockerEdgeExecutor — exec transport", () => {
   it("NEVER requests a hijacked connection", async () => {
@@ -113,6 +117,333 @@ function recordingDocker(
   };
   return { docker: docker as never, commands };
 }
+
+describe("DockerEdgeExecutor — exec timeout enforcement", () => {
+  /**
+   * A daemon that stalls at a chosen phase: "creation" (container.exec hangs),
+   * "start" (exec.start hangs), "inspect" (inspect hangs — output ends so the
+   * poll is reached), "stream" (the output stream never ends), or a fully
+   * working daemon when nothing stalls.
+   */
+  function hangingDocker(stall: "creation" | "start" | "inspect" | "stream" | null = null) {
+    const stream = new PassThrough();
+    const hang = (): Promise<never> => new Promise(() => {});
+    const execObj = {
+      start:
+        stall === "start"
+          ? hang
+          : async () => {
+              if (stall !== "stream") {
+                setImmediate(() => stream.end());
+              }
+              return stream;
+            },
+      inspect: stall === "inspect" ? hang : async () => ({ Running: false, ExitCode: 0 }),
+    };
+    const docker = {
+      getContainer: () => ({
+        exec: stall === "creation" ? hang : async () => execObj,
+      }),
+      modem: {
+        demuxStream: (s: PassThrough) => {
+          s.resume();
+        },
+      },
+    };
+    return { docker: docker as never, stream };
+  }
+
+  it("bounds exec CREATION: a hanging container.exec rejects at the deadline", async () => {
+    const { docker } = hangingDocker("creation");
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker });
+    await expect(ex.exec("echo hi", { timeout: 150 })).rejects.toThrow(/while creating the exec/);
+  });
+
+  it("bounds exec START: a hanging exec.start rejects at the deadline", async () => {
+    const { docker } = hangingDocker("start");
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker });
+    await expect(ex.exec("echo hi", { timeout: 150 })).rejects.toThrow(/while starting the exec/);
+  });
+
+  it("bounds the OUTPUT wait and destroys the stream when the exec stalls silently", async () => {
+    const { docker, stream } = hangingDocker("stream");
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker });
+    await expect(
+      ex.exec("python3 -c probe", { timeout: 150 }),
+    ).rejects.toThrow(/command timed out after 150ms while waiting for output/);
+    expect(stream.destroyed).toBe(true); // cancellation tore the pipe down
+  });
+
+  it("bounds each INSPECTION: a hanging inspect rejects at the deadline", async () => {
+    const { docker } = hangingDocker("inspect");
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker });
+    await expect(ex.exec("openresty -t", { timeout: 150 })).rejects.toThrow(/while inspecting the exec/);
+  });
+
+  it("resolves normally when the command completes within the timeout", async () => {
+    const { docker } = hangingDocker(null);
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker });
+    await expect(ex.exec("echo done", { timeout: 2000 })).resolves.toBe("");
+  });
+
+  it("bounds edge-down DIAGNOSTICS by the remaining deadline — a 409 followed by a stalled inspection falls back to the original error", async () => {
+    // The daemon refuses the exec with a 409 (edge-down signature), and the
+    // diagnostic inspection (explainDown → container.inspect) then HANGS.
+    // Without the bound the call stays pending far past the caller's timeout.
+    const hang = (): Promise<never> => new Promise(() => {});
+    const failingDocker = {
+      getContainer: () => ({
+        exec: async () => {
+          throw new Error("(HTTP code 409) unexpected — edge container missing");
+        },
+        inspect: hang, // explainDown's diagnostic hangs forever
+        logs: hang,
+      }),
+      modem: { demuxStream: (s: PassThrough) => s.resume() },
+    };
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker: failingDocker as never });
+    // Fake timers make boundedness deterministic: the deadline timer fires
+    // exactly when advanced, immune to parallel-suite event-loop congestion.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const expectation = expect(ex.exec("echo hi", { timeout: 50 })).rejects.toThrow(/409/); // handler attached BEFORE the clock advances
+    await vi.advanceTimersByTimeAsync(50); // the whole budget: diagnostics stall
+    await expectation;
+    vi.useRealTimers();
+  });
+
+  it("still delivers edge-down diagnostics when they complete within the deadline", async () => {
+    // Diagnostic inspection resolves in time: the enriched explanation wins,
+    // not the fallback.
+    const docker = {
+      getContainer: () => ({
+        exec: async () => {
+          throw new Error("(HTTP code 409) unexpected");
+        },
+        inspect: async () => ({ State: { Status: "restarting" } }),
+        logs: async () => Buffer.from("nginx: [emerg] host not found in upstream"),
+      }),
+      modem: { demuxStream: (s: PassThrough) => s.resume() },
+    };
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker: docker as never });
+    await expect(ex.exec("echo hi", { timeout: 500 })).rejects.toThrow(/restarting/);
+  });
+
+  it("bounds exit-path DIAGNOSTICS too — completed command with edge-down output plus a stalled inspection", async () => {
+    // The command RAN and exited 1 with "invalid PID number" output (the
+    // restart-under-us case), so run() completes — and the exit-path
+    // explainDown then hangs on a stalled inspection. With a 50ms timeout the
+    // call must reject with the command's own detail inside the bound, not
+    // pend on diagnostics.
+    const hang = (): Promise<never> => new Promise(() => {});
+    const multiplexed = new PassThrough();
+    const docker = {
+      getContainer: () => ({
+        exec: async () => ({
+          start: async () => multiplexed,
+          inspect: async () => ({ Running: false, ExitCode: 1 }),
+        }),
+        inspect: hang, // explainDown's diagnostic hangs forever
+        logs: hang,
+      }),
+      modem: {
+        demuxStream: (s: PassThrough, out: PassThrough, _err: PassThrough) => {
+          // Fake demux, SYNCHRONOUS: the "daemon" hands over the payload the
+          // moment the executor attaches the demux pipe. (Timers/ immediates
+          // interact badly with the fake-clock advance loop.)
+          s.resume();
+          out.write("nginx: [emerg] invalid PID number \" \" in /usr/local/openresty/nginx/conf/nginx.conf\n");
+          s.end();
+        },
+      },
+    };
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker: docker as never });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const expectation = expect(
+      ex.exec("openresty -s reload", { timeout: 50 }),
+    ).rejects.toThrow(/invalid PID number/); // handler attached BEFORE the clock advances
+    await vi.advanceTimersByTimeAsync(50); // command completed; diagnostics stall
+    await expectation;
+    vi.useRealTimers();
+  });
+
+  it("ONE deadline spans execution and diagnostics — execution consuming most of the budget leaves diagnostics only the remainder", async () => {
+    // Reproduction: the command ran ~140ms of a 200ms budget, exited with
+    // edge-down output, and diagnostics got a FRESH 200ms — 354ms total. With
+    // one absolute deadline the whole call must land at ~200ms.
+    const hang = (): Promise<never> => new Promise(() => {});
+    const multiplexed = new PassThrough();
+    const docker = {
+      getContainer: () => ({
+        exec: async () => ({
+          start: async () => {
+            setTimeout(() => {
+              multiplexed.write("nginx: [emerg] invalid PID number \" \" in /usr/local/openresty/nginx/conf/nginx.conf\n");
+              multiplexed.end();
+            }, 140); // execution consumes most of the budget
+            return multiplexed;
+          },
+          inspect: async () => ({ Running: false, ExitCode: 1 }),
+        }),
+        inspect: hang, // diagnostics stall forever
+        logs: hang,
+      }),
+      modem: {
+        demuxStream: (s: PassThrough, out: PassThrough, _err: PassThrough) => {
+          s.resume();
+          s.on("data", (chunk: Buffer) => out.write(chunk));
+          s.on("end", () => out.end());
+        },
+      },
+    };
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker: docker as never });
+    // Fake timers turn the fresh-vs-shared discrimination STRUCTURAL: the
+    // 140ms execution timer fires only when advanced, and a fresh diagnostic
+    // budget (started at t=140 with 200ms) would reject at t=340 — never at
+    // t=200. The shared deadline rejects exactly at t=200.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    let rejected: unknown = null;
+    const pending = ex.exec("openresty -s reload", { timeout: 200 }).catch((err: unknown) => {
+      rejected = err;
+    });
+    await vi.advanceTimersByTimeAsync(140); // execution consumes most of the budget
+    await vi.advanceTimersByTimeAsync(59); // t=199: one ms of budget left
+    expect(rejected).toBeNull(); // diagnostics did NOT get a fresh 200ms
+    await vi.advanceTimersByTimeAsync(1); // t=200: the absolute deadline fires
+    await pending;
+    expect(rejected).toBeInstanceOf(Error);
+    expect((rejected as Error).message).toMatch(/invalid PID number/);
+    vi.useRealTimers();
+  });
+
+  it("observes an already-started operation when rejecting immediately on an expired budget — no unhandled rejection", async () => {
+    // The deadline racer receives operations that are ALREADY in flight (the
+    // caller created the promise before calling). When the budget is spent the
+    // racer rejects immediately — and must still observe the started
+    // operation, or its LATER failure becomes an unhandledRejection
+    // (reproduced: an exit inspection failing after the deadline).
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker: fakeDocker() as never });
+    let failLater: (err: Error) => void = () => {};
+    const lateFailure = new Promise<never>((_, reject) => {
+      failLater = reject;
+    });
+    const racer = (
+      ex as unknown as {
+        withDeadlineOp: (op: Promise<never>, phase: string, timeoutMs?: number) => Promise<never>;
+      }
+    ).withDeadlineOp(lateFailure, "inspecting the exec", 0);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      // Immediate phase timeout — the started operation is abandoned.
+      await expect(racer).rejects.toThrow(/timed out .* while inspecting the exec/);
+      // The abandoned operation then FAILS, well after the deadline.
+      failLater(new Error("exit inspection failed after the deadline"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("reports the caller's REQUESTED timeout in the message, not the drifting remaining budget", async () => {
+    // Phases share one absolute deadline, so the remaining time shrinks toward
+    // 0 — a message built from it would say "after 187ms" once and "after 3ms"
+    // the next. The racer rejects with the requested budget instead.
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker: fakeDocker() as never });
+    const racer = (
+      ex as unknown as {
+        withDeadlineOp: (
+          op: Promise<never>,
+          phase: string,
+          timeoutMs?: number,
+          command?: string,
+          budgetMs?: number,
+        ) => Promise<never>;
+      }
+    ).withDeadlineOp(new Promise<never>(() => {}), "inspecting the exec", 5, "openresty -s reload", 200);
+    await expect(racer).rejects.toThrow(/command timed out after 200ms while inspecting the exec in edge container openship-edge: openresty -s reload/);
+  });
+
+  it("survives modem's demux pipe erroring the outputs after they were collected — no uncaught stream error", async () => {
+    // run() collects stdout/stderr into PassThroughs and `end()`s them once the
+    // demux source ends. The daemon (or modem tearing the pipe down after our
+    // stream.destroy() on deadline expiry) can still write/error those streams
+    // afterwards; with no 'error' listener that raises an UNCAUGHT stream error
+    // and crashes the process instead of completing the command.
+    const multiplexed = new PassThrough();
+    const docker = {
+      getContainer: () => ({
+        exec: async () => ({
+          start: async () => {
+            multiplexed.end("probe output\n");
+            return multiplexed;
+          },
+          inspect: async () => ({ Running: false, ExitCode: 0 }),
+        }),
+        inspect: async () => ({ Running: false, ExitCode: 0 }),
+        logs: async () => Buffer.from(""),
+      }),
+      modem: {
+        demuxStream: (s: PassThrough, out: PassThrough, _err: PassThrough) => {
+          s.on("data", (chunk: Buffer) => out.write(chunk));
+          // Emulate modem's late flush after the source ended: run() has
+          // already end()ed `out` by then (microtask before macrotask), so
+          // this write-after-end must raise — and must be swallowed.
+          s.on("end", () => {
+            setTimeout(() => out.write("late chunk from the daemon\n"), 10);
+          });
+        },
+      },
+    };
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker: docker as never });
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown): void => {
+      uncaught.push(err);
+    };
+    process.on("uncaughtException", onUncaught);
+    try {
+      // The command itself completes normally; the late write lands after.
+      await expect(ex.exec("probe", { timeout: 500 })).resolves.toBe("probe output");
+      await new Promise((resolve) => setTimeout(resolve, 60)); // let the late flush land
+      expect(uncaught).toHaveLength(0);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  });
+
+  it("stays unbounded without a timeout (certbot runs long)", async () => {
+    // The output stream ends late; without a deadline the wait survives past
+    // any implicit bound and completes through the exit poll.
+    const stream = new PassThrough();
+    const docker = {
+      getContainer: () => ({
+        exec: async () => ({
+          start: async () => {
+            setTimeout(() => stream.end(), 200);
+            return stream;
+          },
+          inspect: async () => ({ Running: false, ExitCode: 0 }),
+        }),
+      }),
+      modem: {
+        demuxStream: (s: PassThrough) => {
+          s.resume();
+        },
+      },
+    };
+    const ex = new DockerEdgeExecutor({ containerName: "openship-edge", docker: docker as never });
+    const promise = ex.exec("certbot renew");
+    const raced = await Promise.race([
+      promise.then(() => "resolved"),
+      new Promise((r) => setTimeout(() => r("still-waiting"), 100)),
+    ]);
+    expect(raced).toBe("still-waiting"); // not killed at some implicit bound
+    await expect(promise).resolves.toBeDefined();
+  });
+});
 
 describe("DockerEdgeExecutor — container file mode", () => {
   // A remote edge is reachable ONLY through the daemon: the routing volumes are

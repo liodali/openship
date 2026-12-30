@@ -35,6 +35,7 @@ interface PricingCardsProps {
   subscribingPlan?: string | null;
   purchasesDisabled?: boolean;
   interval?: "monthly" | "annual";
+  annualSavings?: string;
   workspaceScoped?: boolean;
   selectionLabel?: string;
   referralOffer?: ReferralPublicOffer;
@@ -97,6 +98,7 @@ export const PricingCards: React.FC<PricingCardsProps> = ({
   subscribingPlan,
   purchasesDisabled = false,
   interval = "monthly",
+  annualSavings,
   workspaceScoped = false,
   selectionLabel,
   referralOffer,

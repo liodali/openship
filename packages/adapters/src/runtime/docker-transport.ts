@@ -11,7 +11,7 @@ import { createCloudDockerTransport } from "./cloud/docker-transport";
 import { createDockerSshBridge, type DockerSshBridge } from "./docker-ssh-agent";
 import type { DockerRegistryAuth } from "./docker-auth";
 
-export interface DockerConnectionOptions extends Pick<SshConfig, "useSystemSsh" | "sshTransport" | "sshJumpHost" | "sshArgs"> {
+export interface DockerConnectionOptions extends Pick<SshConfig, "useSystemSsh" | "sshTransport" | "sshJumpHost" | "sshArgs" | "tailscaleSsh" | "connectionNetwork" | "tailnetAuthorized"> {
   /** Transport type */
   transport?: "socket" | "ssh" | "tcp" | "cloud";
 
@@ -218,7 +218,8 @@ export function resolveDockerTransport(opts?: DockerConnectionOptions): DockerTr
   }
 
   if (opts.transport === "ssh") {
-    if (!opts.privateKey && !opts.sshAgent && !opts.password) {
+    // Tailscale SSH is the one credential-free connection (see SshConfig).
+    if (!opts.privateKey && !opts.sshAgent && !opts.password && !opts.tailscaleSsh) {
       throw new Error("SSH transport requires one of privateKey, sshAgent, or password.");
     }
 

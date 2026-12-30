@@ -1926,6 +1926,69 @@
       "when": 1798055481053,
       "tag": "0277_server_connection_network",
       "breakpoints": true
+    },
+    {
+      "idx": 278,
+      "version": "7",
+      "when": 1798647474188,
+      "tag": "0284_upgrade_upstream_v2_1_5",
+      "breakpoints": true
+    },
+    {
+      "idx": 279,
+      "version": "7",
+      "when": 1795237213000,
+      "tag": "0269_server_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 280,
+      "version": "7",
+      "when": 1795237214000,
+      "tag": "0270_discovery_tls_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 281,
+      "version": "7",
+      "when": 1795237215000,
+      "tag": "0271_discovery_tls_declarations",
+      "breakpoints": true
+    },
+    {
+      "idx": 282,
+      "version": "7",
+      "when": 1795237216000,
+      "tag": "0272_discovery_tls_policy_origin",
+      "breakpoints": true
+    },
+    {
+      "idx": 283,
+      "version": "7",
+      "when": 1795237217000,
+      "tag": "0273_discovery_tls_operations",
+      "breakpoints": true
+    },
+    {
+      "idx": 284,
+      "version": "7",
+      "when": 1795237218000,
+      "tag": "0274_discovery_tls_issuance",
+      "breakpoints": true
+    },
+    {
+      "idx": 285,
+      "version": "7",
+      "when": 1795237219000,
+      "tag": "0275_discovery_tls_issuance_credential",
+      "breakpoints": true
+    },
+    {
+      "idx": 286,
+      "version": "7",
+      "when": 1798055479027,
+      "tag": "0276_tofu_state",
+      "breakpoints": true
     }
   ]
 }

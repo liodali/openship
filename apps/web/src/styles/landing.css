@@ -639,6 +639,71 @@
   .dm-options p, .dm-options a { grid-area: auto / 1 / auto / -1; }
   .dm-options .spotlight-cta { justify-self: start; }
 }
+.cp-interfaces {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 28px;
+  border-top: 1px solid rgba(255, 255, 255, 0.13);
+  padding-top: 28px;
+  font-size: 14px;
+}
+.cp-interfaces span {
+  margin-right: auto;
+  color: rgba(255, 255, 255, 0.5);
+}
+.cp-interfaces a {
+  color: rgba(255, 255, 255, 0.8);
+}
+.cp-interfaces a:hover {
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.cp-outer a:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 5px;
+}
+@media (max-width: 1050px) {
+  .cp-head {
+    align-items: start;
+    flex-direction: column;
+    gap: 24px;
+  }
+  .cp-group {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .cp-group-intro p {
+    max-width: none;
+  }
+}
+@media (max-width: 640px) {
+  .cp-outer {
+    padding-inline: 0;
+  }
+  .cp-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .cp-head {
+    margin-bottom: 32px;
+  }
+  .cp-item {
+    padding: 20px 48px 20px 88px;
+  }
+  .cp-item-art {
+    position: absolute;
+    left: 18px;
+    top: 20px;
+    width: 54px;
+    height: 44px;
+    margin: 0;
+  }
+  .cp-interfaces span {
+    flex-basis: 100%;
+  }
+}
+
 
 /* ══════════════════════════════════════════════════════════════
    COMPLETE PLATFORM
@@ -2680,6 +2745,14 @@
   font-size: clamp(16px, 1.3vw, 18px);
   line-height: 1.6;
   color: var(--th-text-body);
+  font-size: 17px;
+  line-height: 1.7;
+}
+.hiw-walkthrough {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  align-items: start;
+  gap: clamp(40px, 6vw, 88px);
 }
 
 /* Native radio choices keep the examples keyboard accessible before hydration. */

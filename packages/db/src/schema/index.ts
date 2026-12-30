@@ -62,7 +62,6 @@ export { serverTunnels } from "./server-tunnel";
 export { mailServers, mailInboundRule } from "./mail";
 export { serverAnalytics, serverAnalyticsGeo } from "./analytics";
 export { resourceUsage, RESOURCE_BUCKET_MINUTES, SINGLE_APP_SERVICE_KEY } from "./resource-usage";
-export { serverUsage } from "./server-usage";
 export { terminalSessions } from "./terminal-sessions";
 export { serviceTerminalSessions } from "./service-terminal-sessions";
 export { cloudHandoffCode } from "./cloud-handoff-code";
@@ -128,13 +127,18 @@ export * from "./management-billing";
 
 export { assistantConnection, assistantConversation, assistantRequest, assistantAuthorization } from "./assistant";
 
+export { discoverySettings, discoveryBinding, discoveryTlsOperation, discoveryTlsIssuance } from "./discovery";
+
 export * from "./chat-apps";
 export * from "./assistant-automations";
 
 export * from "./assistant-agents";
 
+export * from "./tofu-state";
+
 export * from "./oauth-provider";
 
 export { managedMailService, managedMailAccount, managedMailPack, managedMailSender, managedMailSubmission, managedMailHost, mailTenantAccess } from "./managed-mail";
+export { serverUsage } from "./server-usage";
 export * from "./compute-destination";
 export * from "./provider-billing";

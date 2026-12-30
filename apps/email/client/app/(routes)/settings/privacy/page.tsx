@@ -68,6 +68,7 @@ export default function PrivacyPage() {
 
   return (
     <div className="grid gap-6">
+      <BlockedSenders />
       <SettingsCard
         title={m['pages.settings.privacy.title']()}
         description={m['pages.settings.privacy.description']()}

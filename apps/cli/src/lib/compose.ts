@@ -26,7 +26,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { homedir, networkInterfaces, userInfo } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
 import {
@@ -135,6 +135,10 @@ function edgeVolumeYaml(indent: string): string {
 
 /** Marker the API service's volume list carries until {@link renderComposeYaml} fills it. */
 const DOCKER_CONFIG_MOUNT_MARKER = "__OPENSHIP_DOCKER_CONFIG_MOUNT__";
+/** Marker for the optional build-host SSH identity (private SSH submodules). */
+const BUILD_SSH_MOUNT_MARKER = "__OPENSHIP_BUILD_SSH_MOUNT__";
+/** Marker for the container path of that identity, next to the other api env. */
+const BUILD_SSH_ENV_MARKER = "__OPENSHIP_BUILD_SSH_ENV__";
 
 /**
  * The API's read-only Docker-config mount, or nothing when the host has none.
@@ -168,6 +172,39 @@ function dockerConfigMountYaml(indent: string): string {
 }
 
 /**
+ * The operator-provided build SSH directory, or null when SSH submodules are off.
+ *
+ * `OPENSHIP_BUILD_SSH_DIR` is read from the environment and then the existing
+ * `.env` (the file is written AFTER the compose file, so the first run must use
+ * the environment — later runs carry it in `.env`). The directory must exist and
+ * contain a `config` file; mounting a missing source would make Docker create an
+ * empty directory that looks configured but authenticates nothing.
+ */
+function resolveBuildSshDir(): string | null {
+  const raw = process.env.OPENSHIP_BUILD_SSH_DIR?.trim() || readComposeEnvFile().env.OPENSHIP_BUILD_SSH_DIR?.trim();
+  if (!raw) return null;
+  const dir = resolve(raw);
+  try {
+    if (!statSync(dir).isDirectory()) return null;
+    if (!statSync(join(dir, "config")).isFile()) return null;
+  } catch (diagnosticFailure) {
+    observeCaughtError(diagnosticFailure, "cli/lib/compose");
+    return null;
+  }
+  return dir;
+}
+
+/** Read-only mount of the build SSH directory into the API service. */
+function buildSshMountYaml(indent: string, dir: string): string {
+  return [
+    `${indent}- type: bind`,
+    `${indent}  source: ${JSON.stringify(dir)}`,
+    `${indent}  target: /root/.ssh`,
+    `${indent}  read_only: true`,
+  ].join("\n");
+}
+
+/**
  * The compose file to write.
  *
  * Everything static lives in `COMPOSE_YAML`; only what depends on the host at RUN time
@@ -177,7 +214,14 @@ function dockerConfigMountYaml(indent: string): string {
  */
 export function renderComposeYaml(): string {
   const mount = dockerConfigMountYaml("      ");
-  return COMPOSE_YAML.split(`${DOCKER_CONFIG_MOUNT_MARKER}\n`).join(mount ? `${mount}\n` : "");
+  const sshDir = resolveBuildSshDir();
+  const sshMount = sshDir ? buildSshMountYaml("      ", sshDir) : "";
+  return COMPOSE_YAML.split(`${DOCKER_CONFIG_MOUNT_MARKER}\n`)
+    .join(mount ? `${mount}\n` : "")
+    .split(`${BUILD_SSH_MOUNT_MARKER}\n`)
+    .join(sshMount ? `${sshMount}\n` : "")
+    .split(`${BUILD_SSH_ENV_MARKER}\n`)
+    .join(sshDir ? '      OPENSHIP_BUILD_SSH_DIR: "/root/.ssh"\n' : "");
 }
 
 declare const __CLI_VERSION__: string;
@@ -560,6 +604,15 @@ services:
       retries: 12
 
   api:
+    # Rootless Podman on an SELinux-enforcing host: the api reaches the daemon
+    # through the socket mounted below, but \`container_t\` is denied BOTH \`write\`
+    # on the rootless socket (\`user_tmp_t\`) and \`connectto\` the podman service
+    # (\`container_runtime_t\`). \`:z\` only relabels the socket, so it fixes the
+    # first and not the second. Without this every container operation dies in
+    # the transport with \`connect EACCES /var/run/docker.sock\` — including the
+    # container-events health watch, which then reports no containers at all.
+    # Labeling off is a no-op on hosts where SELinux is not enforcing.
+    security_opt: ["label=disable"]
     image: \${OPENSHIP_IMAGE_REGISTRY:-ghcr.io/oblien}/openship-api:\${OPENSHIP_VERSION:-latest}
     restart: unless-stopped
     logging: *default-logging
@@ -583,6 +636,7 @@ services:
       # the host has no config, so nothing is invented. Substituted at write time (the
       # path depends on DOCKER_CONFIG and on the file existing), hence the marker.
 __OPENSHIP_DOCKER_CONFIG_MOUNT__
+__OPENSHIP_BUILD_SSH_MOUNT__
       # Routing state shared with the edge, as HOST BIND MOUNTS (generated from
       # EDGE_CONTAINER_MOUNTS): the vhost tree, /etc/letsencrypt, the ACME webroot
       # and the static doc-roots the API writes and the edge serves. Named volumes
@@ -609,6 +663,7 @@ ${edgeVolumeYaml("      ")}
       REDIS_URL: redis://redis:6379
       OPENSHIP_EDGE_MODE: docker
       OPENSHIP_EDGE_CONTAINER: openship-edge
+__OPENSHIP_BUILD_SSH_ENV__
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -631,8 +686,16 @@ ${edgeVolumeYaml("      ")}
       PORT: "\${DASHBOARD_PORT:-3001}"
       HOSTNAME: "0.0.0.0"
       INTERNAL_API_URL: http://api:\${API_PORT:-4000}
-    depends_on:
-      api: { condition: service_healthy }
+    # Deliberately NO depends_on on the api. The dashboard is coupled to the api at
+    # REQUEST time (INTERNAL_API_URL), never at boot — a Next.js standalone server
+    # starts fine while the api is still coming up and simply 502s for a few seconds.
+    # Under podman-compose, every depends_on becomes a hard podman dependency, and
+    # podman refuses to remove a container that dependents reference: recreating the
+    # api then requires removing the dashboard (and edge) first, which podman-compose
+    # handles by failing the recreate and starting the OLD container anyway (exit 0).
+    # That is exactly the "update leaves a stale api/edge running" trap on rootless
+    # podman hosts (openship-podman-compatibility.md); on docker hosts the ordering
+    # gain is cosmetic at best.
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/login',{redirect:'manual'}).then(async r=>{await r.arrayBuffer();process.exit(r.status===200?0:1)}).catch(()=>process.exit(1))"]
       interval: 15s
@@ -653,11 +716,32 @@ ${edgeVolumeYaml("      ")}
     restart: unless-stopped
     logging: *default-logging
     network_mode: host
-    depends_on:
-      api: { condition: service_healthy }
-      dashboard: { condition: service_healthy }
+    # Deliberately NO depends_on on the api/dashboard. The edge boots from its BAKED
+    # config plus the mounted sites-enabled vhosts — every upstream is a host-loopback
+    # port (the edge is network_mode: host), so nginx starts and serves fine while the
+    # api/dashboard are still coming up; a request landing in that window gets a brief
+    # 502 that self-heals. Under podman-compose every depends_on becomes a hard podman
+    # dependency, and podman refuses to remove a container that dependents reference —
+    # so chaining edge to api made EVERY api recreate (i.e. every "openship update")
+    # require removing the edge first, which podman-compose handles by failing the
+    # recreate and starting the OLD container anyway (exit 0). Result on rootless
+    # podman hosts: stale api/edge after updates and sites dark until the edge was
+    # reinstalled by hand (openship-podman-compatibility.md).
     volumes:
 ${edgeVolumeYaml("      ")}
+    # Healthcheck that proves the edge is SERVING, not merely running: the mgmt
+    # API (baked nginx.conf, loopback 9145, curl ships in the image) only answers
+    # once real nginx request handling is up. This restores the readiness signal
+    # the removed depends_on used to provide — compose "--wait" (docker hosts)
+    # now gates updates on a serving edge, and docker/podman ps shows
+    # (un)healthy instead of a crash-looping edge reading as success — without
+    # podman's cross-container dependency trap.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-m", "3", "http://127.0.0.1:9145/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
 
 volumes:
   postgres_data:
@@ -862,8 +946,35 @@ const HOST_KEY_COMMENT = "openship-host-executor";
  * That is a materially bigger blast radius than the docker socket this channel is
  * justified against: the socket is only reachable from inside the container, while
  * an unrestricted key works from anywhere the private half turns up.
+ *
+ * FORK (podman/pasta): under rootless podman the `host-gateway` alias resolves via
+ * pasta, which forwards the connection THROUGH the host stack — sshd then sees the
+ * source as the host's OWN primary IPv4 (the box's public/LAN address), not an
+ * RFC1918 bridge address. Observed on the fork's VPS (0.9.5): "correct key but not
+ * from a permitted host" with ip=<the box itself>. The host's own address is
+ * therefore appended to the allowlist at provision time — it is as local as
+ * loopback for this purpose (the packet originated on this machine).
  */
 const HOST_KEY_FROM = "172.16.0.0/12,192.168.0.0/16,10.0.0.0/8,127.0.0.1";
+
+/**
+ * FORK: the box's own primary IPv4 (first non-internal address), or null. Under
+ * rootless podman the container→host channel dials out through pasta and sshd
+ * attributes it to this address, so the provisioned `from=` list must include it.
+ */
+function ownPrimaryIpv4(): string | null {
+  for (const ifaces of Object.values(networkInterfaces())) {
+    for (const iface of ifaces ?? []) {
+      if (iface.family === "IPv4" && !iface.internal) return iface.address;
+    }
+  }
+  return null;
+}
+
+function hostKeyFromList(): string {
+  const own = ownPrimaryIpv4();
+  return own && !HOST_KEY_FROM.split(",").includes(own) ? `${HOST_KEY_FROM},${own}` : HOST_KEY_FROM;
+}
 
 /**
  * The authorized_keys line for our public key.
@@ -892,7 +1003,7 @@ const HOST_KEY_FROM = "172.16.0.0/12,192.168.0.0/16,10.0.0.0/8,127.0.0.1";
  * target is a Docker bridge IP from a range that is only known at deploy time.
  */
 function hostKeyAuthLine(pub: string): string {
-  return `from="${HOST_KEY_FROM}",restrict,pty,port-forwarding ${pub}`;
+  return `from="${hostKeyFromList()}",restrict,pty,port-forwarding ${pub}`;
 }
 
 /**

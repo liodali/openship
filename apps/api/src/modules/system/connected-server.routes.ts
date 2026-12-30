@@ -21,6 +21,8 @@ import * as serverCheck from "./server-check.controller";
 import * as rateLimit from "./rate-limit.controller";
 import * as serverContainers from "./server-containers.controller";
 import * as serverModules from "./server-modules.controller";
+import * as serverTailscale from "./tailscale.controller";
+import { requireRole } from "../../middleware";
 const r = secureRouter(new Hono(), { module: "system", basePath: "/api/system" });
 // `id` is retained for released desktop clients and SDK/server compatibility.
 const installSessionQuery = Type.Object({
@@ -173,6 +175,40 @@ r.post(
     },
   },
   serverCheck.testConnection,
+);
+
+// Read-only tailnet inventory for the Add Server picker. Admin only: it names
+// every machine in the organization's tailnet. Listing is all it does — it
+// never enrolls a device or changes policy, and the server form still proves
+// the address through the tailnet resolver and the normal SSH checks.
+//
+// Tagged `settings:read` like the other reads of a connected account (DNS
+// zones). NOT `server:*`: that tag reads an `:id` path param as a SERVER row,
+// and the device route's `:id` is a Tailscale device — every real id then died
+// as "server not found" before reaching the controller.
+r.get(
+  "/tailscale/devices",
+  {
+    tag: "settings:read",
+    mcp: {
+      description:
+        "List the machines of the organization's connected Tailscale tailnet. Read-only: pick one to connect it over SSH; nothing is enrolled or changed.",
+    },
+  },
+  requireRole("admin"),
+  serverTailscale.listTailscaleDevices,
+);
+r.get(
+  "/tailscale/devices/:id",
+  {
+    tag: "settings:read",
+    // Read on demand by the server form for one machine the list already
+    // offered; the list is the tool.
+    mcpExcluded:
+      "Single-machine detail behind the tailnet devices list, read by the server form when a machine is selected.",
+  },
+  requireRole("admin"),
+  serverTailscale.getTailscaleDevice,
 );
 
 r.post(

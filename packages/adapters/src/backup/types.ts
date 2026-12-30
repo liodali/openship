@@ -472,6 +472,13 @@ export interface BackupProducer {
     signal?: AbortSignal,
   ): Promise<void>;
 
+  /** Read-only native readiness gate for database exports and restore targets. */
+  waitUntilReady?(
+    service: ServiceHandle,
+    executor: BackupExecutor,
+    signal?: AbortSignal,
+  ): Promise<void>;
+
   /** True if this producer is the appropriate default for this
    *  service. Implementations regex `service.image`. Multiple
    *  producers may return true; the registry picks the first match
@@ -562,6 +569,10 @@ export interface BackupDestinationRow {
   sftpPasswordEnc: string | null;
   sftpPrivateKeyEnc: string | null;
   sftpKeyPassphraseEnc: string | null;
+  /** Server-linked only: that server signs in with Tailscale SSH. The tailnet
+   *  identity is the credential, so there is no password or key to decrypt; the
+   *  adapter dials the tailnet address on port 22 and offers none. */
+  sftpTailscaleSsh?: boolean;
 }
 
 export interface PutOpts {

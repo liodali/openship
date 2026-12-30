@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/* Same fork gate as public-endpoints.test.ts: synthesis needs a managed base
+ * domain before env.ts parses. */
+vi.hoisted(() => {
+  process.env.HOST_DOMAIN = "opsh.io";
+});
+
 vi.mock("@repo/db", () => ({
   repos: {
     domain: {

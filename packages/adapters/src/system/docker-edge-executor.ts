@@ -107,19 +107,99 @@ export class DockerEdgeExecutor implements CommandExecutor {
   }
 
   /** Run one command inside the edge container, capturing stdout/stderr + exit. */
+  /**
+   * Run one command inside the edge container, capturing stdout/stderr + exit.
+   *
+   * `timeoutMs` (when provided) is ENFORCED here at the executor level across
+   * EVERY asynchronous phase — exec creation, exec start, the output-stream
+   * wait, and each inspection — so a stalled daemon connection cannot hang the
+   * caller (e.g. reconciliation awaiting a TCP probe) indefinitely no matter
+   * WHICH phase stalls. On expiry the demux stream is destroyed, dropping the
+   * exec's output connection for the daemon to reap. Python's own socket
+   * timeout bounds the probe process; this bounds the transport around it.
+   * No timeout = unbounded, as before (certbot runs).
+   */
+  /**
+   * Race ANY operation against a fresh `timeoutMs` budget, with a phase-named
+   * rejection. Shared by run()'s per-phase remaining-time races and by the
+   * diagnostic paths that run after a command completed (a hung inspection
+   * must not reintroduce the wait the caller's timeout exists to prevent).
+   */
+  private withDeadlineOp<T>(
+    operation: Promise<T>,
+    phase: string,
+    timeoutMs?: number,
+    command?: string,
+    budgetMs?: number,
+  ): Promise<T> {
+    // STABLE MESSAGE: `timeoutMs` is the REMAINING budget (phases share one
+    // absolute deadline, so it drifts toward 0) — reporting it would make the
+    // same caller request log "after 187ms" once and "after 3ms" the next.
+    // The message reports the caller's REQUESTED timeout instead.
+    const reported = budgetMs ?? timeoutMs;
+    const timeoutError = (): Error =>
+      new Error(
+        `command timed out after ${reported}ms while ${phase} in edge container ${this.containerName}${command ? `: ${command.slice(0, 120)}` : ""}`,
+      );
+    // undefined = no deadline requested (stay unbounded); an EXPIRED budget
+    // (<= 0 remaining) is an immediate timeout — never "run unbounded".
+    if (timeoutMs === undefined) return operation;
+    if (timeoutMs <= 0) {
+      // The operation is ALREADY STARTED (its promise was created by the caller
+      // before this call). An immediate timeout must still observe it, or its
+      // eventual failure after the deadline becomes an unhandled rejection
+      // (reproduced: an exit inspection failing after the deadline expired).
+      void operation.catch(() => {});
+      return Promise.reject(timeoutError());
+    }
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(timeoutError()), timeoutMs);
+      timer.unref?.();
+      operation.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+  }
+
   private async run(
     command: string,
+    timeoutMs?: number,
   ): Promise<{ code: number; stdout: string; stderr: string }> {
+    const deadline = timeoutMs && timeoutMs > 0 ? Date.now() + timeoutMs : null;
+    const timeoutError = (phase: string) =>
+      new Error(
+        `command timed out after ${timeoutMs}ms while ${phase} in edge container ${this.containerName}: ${command.slice(0, 120)}`,
+      );
+    /** Race ANY operation against the single deadline, reporting the requested budget. */
+    const withDeadline = <T>(operation: Promise<T>, phase: string): Promise<T> =>
+      this.withDeadlineOp(
+        operation,
+        phase,
+        deadline !== null ? Math.max(0, deadline - Date.now()) : undefined,
+        command,
+        timeoutMs,
+      );
+
     const container = this.docker.getContainer(this.containerName);
     let exec: Dockerode.Exec;
     let stream: NodeJS.ReadWriteStream;
     try {
-      exec = await container.exec({
-        Cmd: ["/bin/sh", "-c", command],
-        AttachStdout: true,
-        AttachStderr: true,
-        Tty: false,
-      });
+      exec = await withDeadline(
+        container.exec({
+          Cmd: ["/bin/sh", "-c", command],
+          AttachStdout: true,
+          AttachStderr: true,
+          Tty: false,
+        }),
+        "creating the exec",
+      );
       // NO `hijack` — and it must stay that way. Hijack makes docker-modem request a
       // connection upgrade; the daemon answers `101 Switching Protocols`, and Bun's
       // node:http does not surface that upgrade the way modem expects, so every exec
@@ -129,19 +209,55 @@ export class DockerEdgeExecutor implements CommandExecutor {
       // Verified both ways under Bun: hijack=true → 101; hijack=false → stdout,
       // stderr and exit code all correct. Hijack only exists for interactive stdin,
       // which no edge command uses.
-      stream = await exec.start({ stdin: false });
+      stream = await withDeadline(exec.start({ stdin: false }), "starting the exec");
     } catch (err) {
       // The daemon refuses the exec outright when the edge isn't up. Rewrite it into
       // the named container plus its `[emerg]`; anything else is a genuine transport
       // error and must reach the caller untouched (a 101 upgrade failure diagnosed as
       // "the edge is down" would send an operator after the wrong thing entirely).
       const message = (err as { message?: string })?.message ?? String(err);
-      if (isEdgeDownFailure(message) || /\b409\b/.test(message)) throw await this.explainDown(err);
+      if (isEdgeDownFailure(message) || /\b409\b/.test(message)) {
+        // Edge-down diagnostics inspect the container and read its logs — dockerode
+        // awaits that can stall exactly like the call that failed. A 409 followed
+        // by a hung inspection must not reintroduce the hang the deadline exists
+        // to prevent: diagnostics are bounded by the REMAINING deadline, falling
+        // back to the original error when they stall or the deadline already
+        // expired. Without a deadline, diagnostics stay unbounded as before.
+        const explain = (): Error => (err instanceof Error ? err : new Error(message));
+        let diagnostic: Promise<Error> = this.explainDown(err);
+        if (deadline !== null) {
+          const remaining = deadline - Date.now();
+          diagnostic =
+            remaining <= 0
+              ? Promise.resolve(explain())
+              : withDeadline(this.explainDown(err), "diagnosing the edge failure").catch(() => explain());
+        }
+        throw await diagnostic;
+      }
       throw err instanceof Error ? err : new Error(message);
     }
 
     const outStream = new PassThrough();
     const errStream = new PassThrough();
+    // Demux outputs have no other listener: once the demux pipe is torn down
+    // (stream.destroy() on deadline expiry), modem can still write/destroy into
+    // them, and an unhandled stream 'error' event would CRASH the process
+    // instead of failing the command. Output collected so far stays readable.
+
+    // Demux outputs have no other listener: once the demux pipe is torn down
+    // (stream.destroy() on deadline expiry), modem can still write/destroy into
+    // them, and an unhandled stream 'error' event would CRASH the process
+    // instead of failing the command. Output collected so far stays readable.
+    // Demux outputs have no other listener: once the demux pipe is torn down
+    // (stream.destroy() on deadline expiry), modem can still write/destroy into
+    // them, and an unhandled stream 'error' event would CRASH the process
+    // instead of failing the command. Output collected so far stays readable.
+    // Demux outputs have no other listener: once the demux pipe is torn down
+    // (stream.destroy() on deadline expiry), modem can still write/destroy into
+    // them, and an unhandled stream 'error' event would CRASH the process
+    // instead of failing the command. Output collected so far stays readable.
+    outStream.on("error", () => {});
+    errStream.on("error", () => {});
     let stdout = "";
     let stderr = "";
     outStream.on("data", (c: Buffer) => (stdout += c.toString()));
@@ -149,27 +265,51 @@ export class DockerEdgeExecutor implements CommandExecutor {
     // Split dockerode's multiplexed (non-TTY) stream into stdout/stderr.
     this.docker.modem.demuxStream(stream, outStream, errStream);
 
-    await new Promise<void>((resolve, reject) => {
-      stream.on("end", () => resolve());
-      stream.on("error", reject);
-    });
+    // The output wait races the deadline like every other phase; expiry ALSO
+    // destroys the demux pipe, dropping the connection for the daemon to reap.
+    let destroyTimer: NodeJS.Timeout | null = null;
+    if (deadline !== null) {
+      destroyTimer = setTimeout(() => {
+        (stream as unknown as import("node:stream").Readable).destroy();
+      }, Math.max(0, deadline - Date.now()));
+      destroyTimer.unref?.();
+    }
+    try {
+      await withDeadline(
+        new Promise<void>((resolve, reject) => {
+          stream.on("end", () => resolve());
+          stream.on("error", reject);
+        }),
+        "waiting for output",
+      );
+    } finally {
+      if (destroyTimer) clearTimeout(destroyTimer);
+    }
     outStream.end();
     errStream.end();
 
     // dockerode can still report Running:true / ExitCode:null in the window right
     // after the output stream ends. Poll until the exec has actually exited so a
     // null ExitCode isn't read as success (which would mask a failed
-    // `openresty -t` / certbot). Bounded (~5s), then treat still-running as failure.
-    let info = await exec.inspect();
+    // `openresty -t` / certbot). Each inspection is deadline-raced (a stalled
+    // daemon hangs inspect just like any other call); the whole poll is bounded
+    // (~5s without a deadline), then still-running is treated as failure.
+    let info = await withDeadline(exec.inspect(), "inspecting the exec");
     for (let i = 0; info.Running && i < 50; i++) {
+      if (deadline !== null && Date.now() > deadline) throw timeoutError("waiting for exit");
       await new Promise((r) => setTimeout(r, 100));
-      info = await exec.inspect();
+      info = await withDeadline(exec.inspect(), "inspecting the exec");
     }
     return { code: info.ExitCode ?? (info.Running ? 1 : 0), stdout, stderr };
   }
 
-  async exec(command: string): Promise<string> {
-    const { code, stdout, stderr } = await this.run(command);
+  async exec(command: string, opts?: { timeout?: number }): Promise<string> {
+    // ONE absolute deadline spans execution AND diagnostics: a fresh budget
+    // here would let a slow command plus stalled diagnostics take 2× the
+    // caller's timeout (reproduced at 354ms with a 200ms timeout).
+    const deadline = opts?.timeout && opts.timeout > 0 ? Date.now() + opts.timeout : null;
+    const remaining = () => (deadline !== null ? deadline - Date.now() : undefined);
+    const { code, stdout, stderr } = await this.run(command, remaining());
     if (code !== 0) {
       // Fold both streams like LocalExecutor — certbot prints its real cause to
       // stdout while stderr carries boilerplate.
@@ -179,7 +319,22 @@ export class DockerEdgeExecutor implements CommandExecutor {
       // file is the case that matters: nginx is PID 1 here, so the master is already
       // gone and the container is about to be restarted under us. Diagnosing it the
       // same way keeps "invalid PID number" from reading as a config problem.
-      if (isEdgeDownFailure(detail)) throw await this.explainDown(new Error(detail));
+      if (isEdgeDownFailure(detail)) {
+        // Diagnostics hang like any dockerode await (a hung container inspection
+        // never rejects, and explainDown swallows rejections into nulls). Bound
+        // them by the REMAINING deadline — when they stall (or the budget is
+        // spent), the completed command's own detail is the honest error.
+        const fallback = (): Error =>
+          new Error(detail || `command exited ${code} in edge container ${this.containerName}`);
+        const diagnostic = this.explainDown(new Error(detail));
+        throw await this.withDeadlineOp(
+          diagnostic,
+          "diagnosing the edge failure",
+          remaining(),
+          command,
+          opts?.timeout,
+        ).catch(fallback);
+      }
       throw new Error(
         detail || `command exited ${code} in edge container ${this.containerName}`,
       );

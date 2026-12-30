@@ -173,7 +173,7 @@ try {
     if (operation === "close") return close();
     if (finalizing) throw new AppError("The platform is closed", 503, "PLATFORM_CLOSED");
     if (operation === "start") return start();
-    if (draining && !["scope", "system.info", "projects.get", "projects.list", "projects.listLocal", "projects.getHome", "deployments.get", "deployments.list", "deployments.logs", "deployments.buildStatus", "deployments.cancel", "deployments.respond", "deployments.containerInfo", "deployments.containerUsage", "deployments.pendingActions", "deployments.sslStatus", "stream.next", "stream.close", "servers.getInstallSession", "servers.respondToInstall",
+    if (draining && !["scope", "system.info", "projects.get", "projects.list", "projects.listLocal", "projects.getHome", "deployments.get", "deployments.list", "deployments.logs", "deployments.buildStatus", "deployments.cancel", "deployments.respond", "deployments.containerInfo", "deployments.containerUsage", "deployments.pendingActions", "deployments.sslStatus", "stream.next", "stream.close", "servers.getInstallSession", "servers.respondToInstall", "discovery.status", "discovery.getService",
       ...Object.entries(ProjectControlSchemas).filter(([, spec]) => spec.action === "read").map(([name]) => `projects.${name}`),
       ...Object.entries({ ...ServiceCollectionSchemas, ...ServiceResourceSchemas }).filter(([, spec]) => spec.action === "read").map(([name]) => `services.${name}`),
       ...Object.entries({ ...DomainCollectionSchemas, ...DomainResourceSchemas, ...DomainScopedSchemas }).filter(([, spec]) => spec.action === "read").map(([name]) => `domains.${name}`),

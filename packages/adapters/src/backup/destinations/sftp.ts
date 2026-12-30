@@ -24,10 +24,10 @@ import { posix } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { randomBytes } from "node:crypto";
-import { resolvePinnedHost } from "../../system/outbound-target";
+import { resolvePinnedHost, resolveTailnetHost } from "../../system/outbound-target";
 import { decryptCredential } from "../common/credentials";
 import { registerDestination } from "../registry";
-import { mapConcurrent, safeErrorMessage } from "@repo/core";
+import { mapConcurrent, safeErrorMessage, TAILSCALE_SSH_PORT } from "@repo/core";
 import type {
   BackupDestination,
   BackupDestinationRow,
@@ -169,9 +169,13 @@ class SftpDestinationImpl implements BackupDestination {
   private readonly conn: ConnectionConfig;
   private readonly rootPath: string;
   private readonly publicNetworkOnly: boolean;
+  private readonly tailscaleSsh: boolean;
 
   constructor(row: BackupDestinationRow) {
     this.publicNetworkOnly = row.publicNetworkOnly === true;
+    // Only a server-linked destination may sign in by tailnet identity: the flag
+    // is set by the hydration that already checked the server's connection.
+    this.tailscaleSsh = row.kind === "openship_server" && row.sftpTailscaleSsh === true;
     this.kind = row.kind === "openship_server" ? "openship_server" : "sftp";
 
     if (!row.sshHost) {
@@ -185,15 +189,22 @@ class SftpDestinationImpl implements BackupDestination {
     const privateKey = decryptCredential(row.sftpPrivateKeyEnc);
     const passphrase = decryptCredential(row.sftpKeyPassphraseEnc);
 
-    if (!password && !privateKey) {
+    if (!password && !privateKey && !this.tailscaleSsh) {
       throw new Error(
         `SFTP destination "${row.name}" requires a password or private key`,
+      );
+    }
+    if (this.tailscaleSsh && this.publicNetworkOnly) {
+      throw new Error(
+        `SFTP destination "${row.name}" signs in with Tailscale SSH, which a hosted control plane cannot reach`,
       );
     }
 
     this.conn = {
       host: row.sshHost,
-      port: row.sshPort ?? 22,
+      // Tailscale SSH listens on 22 of the tailnet address, whatever the
+      // machine's ordinary sshd uses.
+      port: this.tailscaleSsh ? TAILSCALE_SSH_PORT : (row.sshPort ?? 22),
       username: row.sshUser,
       // Incremental uploads can validate old blocks on separate connections between puts.
       keepaliveInterval: 15_000,
@@ -235,7 +246,9 @@ class SftpDestinationImpl implements BackupDestination {
     const client = new Client();
     const abort = new AbortController();
     return new Promise<T>((resolve, reject) => {
-      let settled = false;
+      let settled = false;      // Tailscale SSH names its refusal in a banner sent before it closes.
+      let banner = "";
+
       let timer: ReturnType<typeof setTimeout> | undefined;
       const cleanup = () => {
         if (timer) clearTimeout(timer);
@@ -279,9 +292,29 @@ class SftpDestinationImpl implements BackupDestination {
             );
         })
         .on("error", fail)
-        .on("close", () => fail(new Error("SFTP connection closed before the operation completed")));
+        .on("banner", (message: Buffer | string) => {
+          if (!banner) banner = String(message).replace(/\s+/g, " ").trim().slice(0, 240);
+        })
+        .on("close", () =>
+          fail(
+            new Error(
+              banner
+                ? `SFTP connection closed before the operation completed — the server said "${banner}"`
+                : "SFTP connection closed before the operation completed",
+            ),
+          ),
+        );
       try {
-        if (this.publicNetworkOnly) {
+        if (this.tailscaleSsh) {
+          // Same policy as a deployment's dial: the tailnet address is resolved
+          // through the tailnet-only resolver and the IP is what gets dialed.
+          void resolveTailnetHost(this.conn.host, AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]))
+            .then(({ ip }) => {
+              abort.signal.throwIfAborted();
+              client.connect({ ...this.conn, host: ip });
+            })
+            .catch(fail);
+        } else if (this.publicNetworkOnly) {
           void resolvePinnedHost(this.conn.host, false, AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]))
             .then(({ ip }) => {
               abort.signal.throwIfAborted();

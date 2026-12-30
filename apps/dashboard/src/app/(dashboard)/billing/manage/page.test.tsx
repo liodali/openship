@@ -136,7 +136,7 @@ it("shows one Manage introduction, compares allowances and links to Compute with
   const intro = [...host.querySelectorAll("p")].filter((node) => node.textContent === copy.description);
   expect(intro).toHaveLength(1);
   for (const feature of Object.values(copy.features)) {
-    expect(host.textContent).toContain(feature.description);
+    expect(host.textContent).toContain(typeof feature === "string" ? feature : feature.description);
   }
   const cards = host.querySelectorAll('[role="radiogroup"] label');
   expect(cards).toHaveLength(2);

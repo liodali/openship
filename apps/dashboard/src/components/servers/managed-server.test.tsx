@@ -44,7 +44,7 @@ const server: ServerDetail = {
   id: workspace.serverId, name: workspace.name, managed: workspace, connection: "cloud",
   isLocal: false, sshHost: null, sshPort: null, sshUser: null, sshAuthMethod: null,
   sshKeyPath: null, hasStoredKeyMaterial: false, sshJumpHost: null, sshArgs: null,
-  createdAt: workspace.createdAt, country: null, sshTransport: "direct", projectCount: 2,
+  createdAt: workspace.createdAt, country: null, sshTransport: "direct", connectionNetwork: "default", projectCount: 2,
   hostChannel: null, capabilities: { monitor: true, terminal: true, exec: true, hostConfiguration: false, ssh: false },
 };
 const connectedServer: ServerDetail = {

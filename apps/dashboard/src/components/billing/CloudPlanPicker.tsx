@@ -459,6 +459,7 @@ function PlanPicker({
                 purchasesDisabled={!selectable || changes.busy || purchaseDisabled || managing || Boolean(checkoutUrl) || (canPurchase && !referral.ready)}
                 selectionLabel={canModify ? t.billing.planChange.review : undefined}
                 interval={interval}
+                annualSavings={annualSavings}
                 workspaceScoped={workspaceScoped}
               />
             ) : (

@@ -981,6 +981,90 @@ describe("compose deploy — host channel unavailable", () => {
     },
   );
 
+  it("probes and samples an unconfigured staged candidate before publishing, without routing or retiring on failure", async () => {
+    const f = stagedFixture();
+    h.probeDeployedReadiness.mockResolvedValue({ failure: "candidate is not ready" });
+    await f.run(f.routingOptions);
+    expect(h.probeDeployedReadiness).toHaveBeenCalledTimes(1);
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(f.registerRoute).not.toHaveBeenCalled();
+    expect(f.retire).not.toHaveBeenCalled();
+    expect(f.runtime.destroy).not.toHaveBeenCalledWith("old-api");
+    expect(f.runtime.destroy).toHaveBeenCalledWith("new-api");
+  });
+
+  it.each([
+    { state: "restarting" as const },
+    { oomKilled: true },
+    { health: "unhealthy" as const },
+    "missing",
+  ])("does not publish a staged candidate that fails its stability sample (%j)", async badSample => {
+    const f = stagedFixture();
+    const healthy = { state: "running" as const, exitCode: null, restartCount: 0,
+      health: null as null, errorLine: null, oomKilled: false, restartPolicy: "always" };
+    if (badSample === "missing") {
+      Object.assign(f.runtime, { sampleStability: undefined });
+    } else {
+      f.runtime.sampleStability = vi.fn(async () => ({ ...healthy, ...badSample }));
+    }
+    await f.run(f.routingOptions);
+    expect(h.probeDeployedReadiness).toHaveBeenCalledTimes(1);
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(f.retire).not.toHaveBeenCalled();
+    expect(f.runtime.destroy).not.toHaveBeenCalledWith("old-api");
+    expect(f.runtime.destroy).toHaveBeenCalledWith("new-api");
+  });
+
+  it("probes and samples an unconfigured staged candidate before publishing it", async () => {
+    const f = stagedFixture();
+    const result = await f.run(f.routingOptions);
+    expect(result.status).toBe("ready");
+    expect(h.probeDeployedReadiness).toHaveBeenCalledTimes(1);
+    expect(f.runtime.sampleStability).toHaveBeenCalledTimes(1);
+    const probeOrder = h.probeDeployedReadiness.mock.invocationCallOrder[0]!;
+    const sampleOrder = vi.mocked(f.runtime.sampleStability).mock.invocationCallOrder[0]!;
+    const publishOrder = f.publish.mock.invocationCallOrder[0]!;
+    expect(probeOrder).toBeLessThan(publishOrder);
+    expect(sampleOrder).toBeLessThan(publishOrder);
+    expect(h.upsertServiceDeployment).toHaveBeenCalledWith(
+      expect.objectContaining({ serviceId: "svc-api", ip: "172.18.0.4" }),
+    );
+  });
+
+  it("leaves services without a readiness config off the inline probe path", async () => {
+    const f = imageRefreshFixture();
+    f.pull.mockImplementation(async ref => {
+      if (ref === f.apiRef) f.images.set(ref, f.metadata(ref, f.nextId));
+    });
+    const result = await f.run();
+    expect(result.status).toBe("ready");
+    expect(h.probeDeployedReadiness).not.toHaveBeenCalled();
+    expect(f.runtime.destroy).toHaveBeenCalledWith("old-api");
+  });
+
+  it("keeps warn-on-skipped for a non-staged service that opted into a probe", async () => {
+    const f = imageRefreshFixture();
+    Object.assign(h.services[1]!, { advanced: { readiness: { enabled: true } } });
+    f.runtime.sampleStability = vi.fn(async () => ({ state: "running" as const, exitCode: null,
+      restartCount: 0, health: null, errorLine: null, oomKilled: false, restartPolicy: "always" }));
+    f.pull.mockImplementation(async ref => {
+      if (ref === f.apiRef) f.images.set(ref, f.metadata(ref, f.nextId));
+    });
+    h.probeDeployedReadiness.mockResolvedValue({ failure: null, skipped: "host probe unavailable" });
+    const recorded = recordingLogger();
+    const result = await deployComposeServices(
+      { ...project, activeDeploymentId: "d-old", routeStrategy: "container-ip" } as Project,
+      { ...dep, trigger: "manual" }, f.runtime, recorded.logger,
+    );
+    expect(result.status).toBe("ready");
+    expect(h.probeDeployedReadiness).toHaveBeenCalled();
+    const skipNotices = recorded.lines.filter(line => line.message.includes("Readiness probe skipped"));
+    expect(skipNotices.length).toBeGreaterThan(0);
+    expect(skipNotices.every(line => line.level === "warn")).toBe(true);
+    expect(f.runtime.destroy).toHaveBeenCalledWith("old-api");
+    expect(f.runtime.destroy).not.toHaveBeenCalledWith("new-api");
+  });
+
   it("restores previous routing before reaping a candidate cancelled after partial route writes", async () => {
     const f = stagedFixture();
     const controller = new AbortController();

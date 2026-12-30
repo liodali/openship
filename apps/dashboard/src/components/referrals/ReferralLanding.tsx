@@ -144,6 +144,7 @@ export function ReferralLanding({ code }: { code: string }) {
             ui={catalog.payload.ui}
             currentPlan={null}
             interval={interval}
+            annualSavings={catalog.payload.annual.monthsFree > 0 ? catalog.payload.ui.monthsFree : undefined}
             referralOffer={state.offer}
             workspaceScoped
             onSelectPlan={(planId) => {

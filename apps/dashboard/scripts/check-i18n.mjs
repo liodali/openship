@@ -21,6 +21,7 @@ const BRAND_NAMES = new Set([
   "OpenShip Desktop",
   "OpenShip Manage",
   "Ruby on Rails",
+  "Tailscale SSH",
 ]);
 
 /** Absolute path to the locales dir, resolved relative to this script. */

@@ -16,12 +16,39 @@
 import type { ManualCert, RouteConfig, SslResult } from "../types";
 import type { OutputProbeResult, StaticProbeOptions } from "../system/output-exists";
 import type { RouteProtection } from "./route-protection";
+import type { TcpProbeResult } from "../system/reachability";
 
 // ─── Routing ─────────────────────────────────────────────────────────────────
 
 export type ProjectRouteCleanupResult = "removed" | "absent" | "foreign";
 
+/**
+ * What a managed vhost's CONFIGURATION FILE selects for TLS — the emitted
+ * `ssl_certificate` line, classified against the caller's expected certificate
+ * source (the exact hostname's directory, or a shared wildcard pattern's).
+ *
+ * This is a CONFIG-FILE inspection, deliberately not a live-listener probe:
+ * it proves which pair the managed vhost is written to serve, never that a
+ * running listener actually serves it. Callers must word their outcomes
+ * accordingly ("configured selection"), and pair it with a material read
+ * (fingerprint) when they need proof about the bytes themselves.
+ *
+ *   "expected"        — the vhost selects certDir/<expectedCertDomain>/fullchain.pem.
+ *   "other"          — the vhost selects a DIFFERENT source: the enrollment
+ *                      bootstrap pair, another exact/wildcard directory, or an
+ *                      operator-rewritten path. Confirmed drift.
+ *   "no_tls_listener" — the managed vhost has no ssl_certificate at all (an
+ *                      HTTP-only conf); for a hostname whose TLS is ours this
+ *                      is also drift, but of a different shape.
+ */
+export type VhostCertSelection =
+  | { selection: "expected"; certPath: string }
+  | { selection: "other"; certPath: string }
+  | { selection: "no_tls_listener" };
+
 export interface RoutingProvider {
+  /** Dial from the proxy's own network namespace, never the control plane's. */
+  probeUpstream?(host: string, port: number): Promise<TcpProbeResult>;
   setRouteEdgePages?(domain: string, pages: import("@repo/core").CompiledEdgePages | null): Promise<boolean>;
   getRouteEdgePages?(domain: string): Promise<import("@repo/core").CompiledEdgePages | null | undefined>;
   /** Full loopback upstream inventory from this edge's own connection.
@@ -38,6 +65,69 @@ export interface RoutingProvider {
   /** Remove a reverse-proxy route. Providers that can roll back a failed
    * removal must not recreate it after the caller has abandoned the attempt. */
   removeRoute(domain: string, opts?: { signal?: AbortSignal }): Promise<void>;
+
+  /** Does this hostname have a generated vhost on this provider's edge right now?
+   * The repair sweeps' existence probe: a DELETED vhost has no sidecar left to
+   * replay from, so only durable caller records know it should exist. Optional:
+   * a provider without on-edge generated config (cloud API, no-edge desktop)
+   * has nothing to probe and nothing to repair — sweeps skip it. */
+  hasRoute?(domain: string): Promise<boolean>;
+
+  /** The persisted config state of a hostname's vhost (what registerRoute last
+   * wrote), or null when there is no sidecar or it is unreadable. Repair uses
+   * this to CLASSIFY an existing vhost (serving proxy vs retained 503) instead
+   * of assuming file existence means correctness. Optional: same scope as
+   * hasRoute. */
+  readRouteState?(domain: string): Promise<RouteConfig | null>;
+
+  /**
+   * The generation marker stamped in a hostname's generated vhost conf — what
+   * `registerRoute` writes so a fix to the EMITTED config shape can reach boxes
+   * that are not redeploying (see `VHOST_GENERATION`/`reapplyStoredRoutes`).
+   * Null means the conf exists but carries no marker: older than the marker
+   * itself, therefore stale — the same rule the box-wide replay applies. THROWS
+   * when the conf cannot be read (transport failure, or it vanished mid-sweep):
+   * a caller deciding an in-place rewrite must treat "unknown" as "leave
+   * alone", never guess — and must not confuse "unstamped" with "missing", or
+   * a route removed between `hasRoute` and this read would be resurrected.
+   *
+   * Optional: only a provider that keeps generated config on disk can answer —
+   * same scope as hasRoute/readRouteState.
+   */
+  readVhostGeneration?(domain: string): Promise<number | null>;
+
+  /**
+   * The certificate source the domain's MANAGED vhost currently selects, read
+   * from the emitted conf's `ssl_certificate` directive — the drift signal the
+   * TLS lifecycle needs beside {@link readVhostGeneration}.
+   *
+   * Healthy certificate FILES prove nothing about route activation: the read
+   * that reuses material resolves through the certificate directory, so a
+   * vhost still serving its enrollment bootstrap pair (or a certificate the
+   * policy has since replaced) reads as healthy while visitors get the wrong
+   * certificate. This read compares what the conf NAMES against the source the
+   * caller expects (the exact hostname, or the declared shared wildcard
+   * pattern) — see {@link VhostCertSelection} for the honesty contract: it
+   * proves the CONFIGURED selection, never what a running listener serves.
+   *
+   * Answers, all distinguishable:
+   *   - a {@link VhostCertSelection} — the conf exists and was classified;
+   *   - `null` — NO managed vhost exists for the hostname. Not drift: a
+   *     missing route is the route repair sweep's own state, and an
+   *     activation here would be a silent no-op (activation re-registers
+   *     from the sidecar; no sidecar means nothing to re-register).
+   *   - THROWS when the conf exists but cannot be read (transport, vanished
+   *     mid-sweep). "Unproven" is not drift and not health — callers treat a
+   *     throw exactly like their other unprovable reads: queue durable work
+   *     for the ensure API, wait for the next pass for periodic audits.
+   *
+   * Optional: only a provider that keeps generated config on disk can answer —
+   * same scope as hasRoute/readRouteState/readVhostGeneration.
+   */
+  readVhostCertSelection?(
+    domain: string,
+    opts: { expectedCertDomain: string },
+  ): Promise<VhostCertSelection | null>;
 
   /** Project-scoped teardown may preserve a route freshly proven to belong to
    * another project. Unknown ownership must reject. A foreign result also forbids
@@ -154,6 +244,38 @@ export interface SslProvider {
    * plain BYO certs on direct domains.
    */
   installCert(domain: string, cert: ManualCert): Promise<SslResult>;
+
+  /**
+   * Complete the renewal-ownership takeover of a previously staged manual
+   * install: remove the ACME renewal record the installer was about to
+   * remove. Powers crash recovery — a crash between staging a manual pair
+   * and this removal otherwise leaves Certbot able to REPLACE the manual
+   * certificate on its next run, silently discarding the installed material.
+   * Idempotent; providers whose installs never touch an ACME renewer may
+   * omit it.
+   */
+  takeoverRenewalOwnership?(domain: string): Promise<void>;
+
+  /**
+   * Install a SHARED wildcard certificate under its pattern directory
+   * (certDir/"*.base" — the pattern, never a concrete child). Children
+   * resolve it through the parent-wildcard lookup; there is NO vhost of its
+   * own to activate and no ACME renewal record to remove. Powers shared
+   * wildcard certificates, which are authorized through a requesting child
+   * (wildcard patterns have no domain row of their own).
+   */
+  installSharedWildcardCert?(
+    wildcard: string,
+    cert: ManualCert,
+    opts?: {
+      children?: string[];
+      /** Replace a CERTBOT-MANAGED exact certificate that shadows the
+       *  pattern, transferring renewal ownership (removing its renewal
+       *  record). Destructive to independently-managed state — only for an
+       *  explicitly authorized provider switch. */
+      replaceCertbot?: boolean;
+    },
+  ): Promise<SslResult>;
 
   /**
    * Read-only verification: report whether a valid cert is currently present

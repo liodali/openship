@@ -24,7 +24,7 @@ describe("resolveReadinessTarget", () => {
       probePort: 8080,
     });
 
-    expect(target).toEqual({ host: "127.0.0.1", port: 20_001 });
+    expect(target).toEqual({ host: "127.0.0.1", port: 20_001, dialable: true });
   });
 
   it("uses the container address for an alternate container port", async () => {
@@ -35,7 +35,7 @@ describe("resolveReadinessTarget", () => {
       probePort: 9090,
     });
 
-    expect(target).toEqual({ host: "172.19.0.8", port: 9090 });
+    expect(target).toEqual({ host: "172.19.0.8", port: 9090, dialable: true });
   });
 
   it("never checks a different local listener for a mandatory container probe", async () => {
@@ -59,7 +59,7 @@ describe("resolveReadinessTarget", () => {
       probePort: 9090,
     });
 
-    expect(target).toEqual({ host: "127.0.0.1", port: 9090 });
+    expect(target).toEqual({ host: "127.0.0.1", port: 9090, dialable: true });
     expect(inspected).toBe(false);
   });
 });

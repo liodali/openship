@@ -54,6 +54,7 @@ import { ServerDeletionModal } from "@/components/servers/ServerDeletionModal";
 import { usePlatform } from "@/context/PlatformContext";
 import { ServerInfrastructure } from "@/components/servers/ServerInfrastructure";
 import { ServerSwarm } from "@/components/servers/ServerSwarm";
+import { DiscoveryCard } from "@/components/discovery/discovery-card";
 import { Button } from "@/components/ui/button";
 import DropdownMenu, { type MenuAction } from "@/components/ui/DropdownMenu";
 import { ServerUsage } from "@/components/servers/ServerUsage";
@@ -778,7 +779,17 @@ function ServerDetail({ serverId }: { serverId: string }) {
               {server.gpu && <GpuCard key={`gpu:${serverId}:${server.gpu.override ?? "auto"}`} server={server} onChanged={updated => setServer(current => current ? { ...current, ...updated } : updated)} />}
               {server.buildCacheBudgetBytes !== undefined && server.capabilities?.buildCacheBudget && <BuildCacheCard key={`build-cache:${serverId}:${server.buildCacheBudgetBytes ?? "auto"}`} server={server} onChanged={updated => setServer(current => current ? { ...current, ...updated } : updated)} />}
               {canInspect && components.some(component => component.name === "docker" && component.installed) && <ServerSwarm serverId={serverId} />}
-              <ServerUsage serverId={serverId} showProjects metrics={!canMonitor} />
+                            {/* Container discovery (Docker and Podman via the compat API).
+                  Gated on SERVER ACCESS only (`canInspect` — exec-capable,
+                  operator-connected) and never on a component health check:
+                  a pending or failed docker/Podman check must not hide an
+                  existing feature. The card loads status from the discovery
+                  API directly, so an unavailable engine renders its own
+                  error + Retry instead of vanishing. "Manage discovery"
+                  opens the dedicated /discovery page on this server — that
+                  navigation is independent of component health too. */}
+              {canInspect && <DiscoveryCard key={serverId} serverId={serverId} manageHref={`/discovery?server=${encodeURIComponent(serverId)}`} />}
+<ServerUsage serverId={serverId} showProjects metrics={!canMonitor} />
             </>}
 
             {activeTab === "activity" && canViewActivity && (

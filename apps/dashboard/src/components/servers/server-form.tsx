@@ -6,12 +6,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getApiErrorMessage, systemApi } from "@/lib/api";
 import { getActiveOrganizationId, getApiRequestScopeVersion } from "@/lib/api/client";
 import type { ServerInfo, SshProbeInput } from "@/lib/api/system";
+import { connectionChoiceFor, sshSettingsForChoice, type SshConnectionChoice } from "@repo/core";
 import { useToast } from "@/context/ToastContext";
 import { useI18n } from "@/components/i18n-provider";
 import { usePlatform } from "@/context/PlatformContext";
 import { useManagementPlanPrompt } from "@/components/billing/useManagementPlanPrompt";
 import { useResourceScope } from "@/hooks/use-scoped-resource";
 import { SshTransportField } from "./ssh-transport-field";
+import { TailscaleDevicePicker } from "./TailscaleDevicePicker";
 import { Input, inputVariants } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { dockerMigrationApi } from "@/lib/api/server-migration";
@@ -110,16 +112,39 @@ function ConnectedServerForm({
 
   const [serverName, setServerName] = useState(server?.name ?? defaults?.name ?? "");
   const [sshHost, setSshHost] = useState(server?.sshHost ?? defaults?.sshHost ?? "");
-  const [sshTransport, setSshTransport] = useState<"direct" | "cloudflare">(server?.sshTransport ?? "direct");
+  // One choice for the whole connection. The transport + network pair the API
+  // stores is derived from it (see sshSettingsForChoice), so the two can never
+  // disagree — and a row saved before the network field existed reads as plain SSH.
+  const [connectionChoice, setConnectionChoice] = useState<SshConnectionChoice>(() =>
+    connectionChoiceFor({ sshTransport: server?.sshTransport, connectionNetwork: server?.connectionNetwork }));
+  const { sshTransport, connectionNetwork } = sshSettingsForChoice(connectionChoice);
+  // While the Tailscale account form inside the picker is submitting, the server
+  // form must not save or test underneath it.
+  const [accountBusy, setAccountBusy] = useState(false);
   const [sshPort, setSshPort] = useState(String(server?.sshPort ?? 22));
   const [sshUser, setSshUser] = useState(server?.sshUser ?? defaults?.sshUser ?? (defaults ? "" : "root"));
-  const [sshAuthMethod, setSshAuthMethod] = useState<"password" | "key" | "agent">(
+  const [sshAuthMethod, setSshAuthMethod] = useState<"password" | "key" | "agent" | "tailscale">(
     (server?.sshAuthMethod === "key" || (!server && defaults))
       ? "key"
       : server?.sshAuthMethod === "agent"
         ? "agent"
-        : "password",
+        : server?.sshAuthMethod === "tailscale"
+          ? "tailscale"
+          : "password",
   );
+  const tailscaleConnection = !restrictedConnection && connectionChoice === "tailscale";
+  // Tailscale SSH is the tailnet's own SSH server: no key or password, the
+  // tailnet identity signs you in. It only exists on a Tailscale connection,
+  // and only where the machine has it switched on — which the tailnet account
+  // reports for a picked machine, and is simply unknown for a typed address.
+  const tailscaleSsh = sshAuthMethod === "tailscale";
+  const [deviceTailscaleSsh, setDeviceTailscaleSsh] = useState<boolean | undefined>(undefined);
+  const tailscaleSshOffered = tailscaleConnection && deviceTailscaleSsh !== false;
+  useEffect(() => {
+    // The machine just said it has no Tailscale SSH: step off it rather than let
+    // the operator test a connection that cannot succeed.
+    if (tailscaleSsh && !tailscaleSshOffered) setSshAuthMethod("password");
+  }, [tailscaleSsh, tailscaleSshOffered]);
   const [sshPassword, setSshPassword] = useState("");
   const [showSshPassword, setShowSshPassword] = useState(false);
   const [sshKeyPath, setSshKeyPath] = useState(server?.sshKeyPath ?? "");
@@ -221,7 +246,7 @@ function ConnectedServerForm({
       return;
     }
 
-    const currentPort = parseInt(sshPort, 10) || 22;
+    const currentPort = tailscaleSsh ? 22 : parseInt(sshPort, 10) || 22;
     const trimmedServerName = serverName.trim();
     const trimmedHost = sshHost.trim();
     const trimmedUser = sshUser.trim() || "root";
@@ -258,6 +283,7 @@ function ConnectedServerForm({
         sshUser: trimmedUser,
         sshAuthMethod,
         sshTransport,
+        connectionNetwork,
         sshJumpHost: trimmedJumpHost || null,
         sshArgs: trimmedExtraArgs || null,
       };
@@ -278,6 +304,12 @@ function ConnectedServerForm({
           data.sshPrivateKey = null;
         }
         if (sshKeyPassphrase) data.sshKeyPassphrase = sshKeyPassphrase;
+      }
+      if (tailscaleSsh) {
+        // No credential is sent or stored; a key kept from an earlier method
+        // would otherwise survive as something nothing dials with.
+        data.sshKeyPath = null;
+        data.sshPrivateKey = null;
       }
 
       const saved = migrationSource ? await dockerMigrationApi.createSource(sourceCredentials()) : isEditing
@@ -332,10 +364,11 @@ function ConnectedServerForm({
     try {
       const payload: SshProbeInput = {
         sshHost: sshHost.trim(),
-        sshPort: parseInt(sshPort, 10) || 22,
+        sshPort: tailscaleSsh ? 22 : parseInt(sshPort, 10) || 22,
         sshUser: sshUser.trim() || "root",
         sshAuthMethod,
         sshTransport,
+        connectionNetwork,
       };
       if (sshAuthMethod === "password" && sshPassword) {
         payload.sshPassword = sshPassword;
@@ -383,12 +416,13 @@ function ConnectedServerForm({
       : t.servers.form.saveAndContinue;
 
   const missingAddress = !sshHost.trim() || (!!defaults && !sshUser.trim());
+  const actionsBlocked = missingAddress || accountBusy;
   const actions = (
     <>
       <button
         type="button"
         onClick={handleTestConnection}
-        disabled={testing || saving || missingAddress}
+        disabled={testing || saving || actionsBlocked}
         className={`w-full inline-flex items-center justify-center gap-2 px-4 border border-border/50 text-foreground text-sm font-medium rounded-xl hover:bg-muted/60 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
           isModal ? "py-2.5 bg-card" : "py-3 bg-muted/30"
         }`}
@@ -408,7 +442,7 @@ function ConnectedServerForm({
       <button
         type="button"
         onClick={handleSave}
-        disabled={saving || missingAddress}
+        disabled={saving || actionsBlocked}
         className={`w-full inline-flex items-center justify-center gap-2 px-4 bg-primary text-primary-foreground text-sm font-medium rounded-xl hover:bg-primary/90 transition-all hover:shadow-lg hover:shadow-primary/25 disabled:opacity-50 disabled:cursor-not-allowed ${
           isModal ? "py-2.5" : "py-3"
         }`}
@@ -478,26 +512,52 @@ function ConnectedServerForm({
           </p>
         </div>
 
-        {!restrictedConnection && <SshTransportField value={sshTransport} disabled={saving || testing} onChange={(value) => {
-          setSshTransport(value);
+        {!restrictedConnection && <SshTransportField value={connectionChoice} disabled={saving || testing || accountBusy} onChange={(value) => {
+          setConnectionChoice(value);
           if (value === "cloudflare") setJumpHost("");
+          // Tailscale SSH is what the Tailscale connection is for, so it is the
+          // default there — and it cannot exist anywhere else.
+          if (value === "tailscale") {
+            if (deviceTailscaleSsh !== false) setSshAuthMethod("tailscale");
+          } else if (sshAuthMethod === "tailscale") {
+            setSshAuthMethod("password");
+          }
           setTestResult(null);
         }} />}
 
-        <div className={`grid grid-cols-1 gap-3 ${sshTransport === "direct" ? "sm:grid-cols-[1fr_120px]" : ""}`}>
+        {/* Tailscale: pick a machine from the connected tailnet. The address it
+            hands over still goes through the same connection test as a typed one. */}
+        {!restrictedConnection && connectionChoice === "tailscale" && (
+          <TailscaleDevicePicker
+            host={sshHost}
+            disabled={saving || testing}
+            onBusyChange={setAccountBusy}
+            onChange={(value) => {
+              setSshHost(value);
+              setTestResult(null);
+            }}
+            onDevice={(device) => setDeviceTailscaleSsh(device?.sshEnabled)}
+          />
+        )}
+
+        <div className={`grid grid-cols-1 gap-3 ${sshTransport === "direct" && !tailscaleSsh ? "sm:grid-cols-[1fr_120px]" : ""}`}>
           <div>
             <label className={LABEL}>{sshTransport === "cloudflare" ? t.servers.sshTransport.hostname : t.servers.form.serverIp}</label>
             <input
               type="text"
               value={sshHost}
               onChange={(e) => setSshHost(e.target.value)}
-              placeholder={sshTransport === "cloudflare" ? "ssh.example.com" : "123.45.67.89"}
+              placeholder={sshTransport === "cloudflare"
+                ? "ssh.example.com"
+                : connectionChoice === "tailscale"
+                  ? "100.100.x.x or host.tailnet.ts.net"
+                  : "123.45.67.89"}
               spellCheck={false}
               autoComplete="off"
               className={INPUT}
             />
           </div>
-          {sshTransport === "direct" && <div>
+          {sshTransport === "direct" && !tailscaleSsh && <div>
             <label className={LABEL}>{t.servers.form.port}</label>
             <input
               type="text"
@@ -525,6 +585,18 @@ function ConnectedServerForm({
         <div>
           <label className={LABEL}>{t.servers.form.authentication}</label>
           <div className="flex gap-1 bg-muted/50 rounded-[10px] p-[3px] mb-3">
+            {tailscaleSshOffered && <button
+              type="button"
+              onClick={() => setSshAuthMethod("tailscale")}
+              className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-3 text-[13px] font-medium rounded-lg transition-all ${
+                tailscaleSsh
+                  ? "bg-card text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground/70"
+              }`}
+            >
+              <UiIcon name="network" className="size-3.5" />
+              {t.servers.form.tailscaleSsh}
+            </button>}
             <button
               type="button"
               onClick={() => setSshAuthMethod("password")}
@@ -563,7 +635,12 @@ function ConnectedServerForm({
             </button>}
           </div>
 
-          {sshAuthMethod === "password" ? (
+          {tailscaleSsh ? (
+            <div className="flex items-start gap-2.5 rounded-xl border border-border/50 bg-muted/30 px-3.5 py-3">
+              <UiIcon name="network" className="size-4 shrink-0 mt-0.5 text-primary" />
+              <p className="text-[13px] leading-relaxed text-muted-foreground">{t.servers.form.tailscaleSshNote}</p>
+            </div>
+          ) : sshAuthMethod === "password" ? (
             <div>
               <label className={LABEL}>{t.servers.form.password}</label>
               <div className="relative">

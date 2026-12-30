@@ -163,3 +163,150 @@ export async function assertPublicUrl(raw: string, opts: { allowHttp?: boolean }
   }
   await assertPublicHost(url.hostname);
 }
+
+/**
+ * True for an address a Tailscale peer can occupy: the CGNAT range
+ * 100.64.0.0/10, or Tailscale's own IPv6 ULA prefix fd7a:115c:a1e0::/48 (the
+ * address MagicDNS answers alongside the v4 one). Any other private range —
+ * generic ULA included — stays rejected: it is not a tailnet peer, it is an
+ * unrelated private host.
+ */
+export function isTailnetIp(ipRaw: string): boolean {
+  const ip = ipRaw.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!ipaddr.isValid(ip)) return false;
+  const addr = ipaddr.parse(ip);
+  if (addr.kind() === "ipv6") {
+    const v6 = addr as ipaddr.IPv6;
+    // A v4-mapped address is classified by its embedded v4 (::ffff:100.64.0.1
+    // is still a tailnet address; a mapped loopback/metadata is not).
+    if (v6.isIPv4MappedAddress()) return isTailnetIp(v6.toIPv4Address().toString());
+    try {
+      return v6.match(ipaddr.IPv6.parse("fd7a:115c:a1e0::"), 48);
+    } catch {
+      return false;
+    }
+  }
+  try {
+    return (addr as ipaddr.IPv4).match(ipaddr.IPv4.parse("100.64.0.0"), 10);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Dedicated resolution for trusted tailnet connections (`connectionNetwork =
+ * "tailscale"`). This is NOT the caller-controlled `allowPrivate` bypass: the
+ * resolved address must be a tailnet peer (100.64.0.0/10) or it is refused —
+ * loopback, link-local/metadata, other private ranges and public addresses
+ * never pass. Hostnames resolve like the public resolver and EVERY answer must
+ * be a tailnet address, so a rebind to a public or unrelated private host is
+ * rejected before anything dials. Transports must dial the returned IP.
+ */
+export async function resolveTailnetHost(
+  hostRaw: string,
+  signal: AbortSignal = AbortSignal.timeout(10_000),
+): Promise<{ ip: string; family: number }> {
+  const host = normalizeHost(hostRaw);
+  if (!host) throw new SsrfError("Empty host");
+  signal.throwIfAborted();
+  const literal = net.isIP(host);
+  if (literal) {
+    if (!isTailnetIp(host)) {
+      throw new SsrfError(
+        `A Tailscale connection requires a tailnet address (100.64.0.0/10 or a MagicDNS name): ${host}`,
+      );
+    }
+    return { ip: host, family: literal };
+  }
+  if (isBlockedHostname(host)) {
+    throw new SsrfError(`Refusing request to an internal host: ${host}`);
+  }
+  let addrs: { address: string; family: number }[];
+  try {
+    addrs = await new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const aborted = () => reject(signal.reason);
+      signal.addEventListener("abort", aborted, { once: true });
+      lookup(host, { all: true })
+        .then(resolve, reject)
+        .finally(() => {
+          signal.removeEventListener("abort", aborted);
+        });
+    });
+  } catch (diagnosticFailure) {
+    observeCaughtError(diagnosticFailure, "adapters/system/outbound-target");
+    signal.throwIfAborted();
+    throw new SsrfError(`Cannot resolve host in the controller's network: ${host}`);
+  }
+  if (addrs.length === 0) throw new SsrfError(`Host does not resolve: ${host}`);
+  for (const a of addrs) {
+    if (!isTailnetIp(a.address)) {
+      throw new SsrfError(
+        `Host ${host} does not resolve to a tailnet address (${a.address}). Use the peer's tailnet IP or MagicDNS name.`,
+      );
+    }
+  }
+  const chosen = addrs.find((a) => a.family === 4) ?? addrs[0];
+  return { ip: chosen.address, family: chosen.family };
+}
+
+/**
+ * Resolve a host for a connection that may NOT use the controller's tailnet.
+ *
+ * Reaching a tailnet address rides on the controller's own tailnet membership,
+ * and a Tailscale SSH server signs in that identity without asking for anything
+ * else — so which organization may end up on one is an authorization question,
+ * not an addressing one. This is its enforcement at the dial: a tailnet address
+ * is refused however it was spelled, as a literal or through a name, and the
+ * address that was checked is the one returned to dial, so a name cannot
+ * resolve one way here and another way a moment later.
+ *
+ * Deliberately NOT the public-only policy: an organization that does not own the
+ * box keeps the ordinary access to other private networks it always had. Only
+ * the tailnet is the operator's.
+ */
+export async function resolveHostOutsideTailnet(
+  hostRaw: string,
+  signal: AbortSignal = AbortSignal.timeout(10_000),
+): Promise<{ ip: string; family: number }> {
+  const refused = () =>
+    new SsrfError(
+      "This address is on a Tailscale tailnet, which only the organization that owns this Openship instance may reach. Choose the Tailscale connection, or use an address outside the tailnet.",
+    );
+  const host = normalizeHost(hostRaw);
+  if (!host) throw new SsrfError("Empty host");
+  signal.throwIfAborted();
+  const literal = net.isIP(host);
+  if (literal) {
+    if (isTailnetIp(host)) throw refused();
+    return { ip: host, family: literal };
+  }
+  if (isBlockedHostname(host)) {
+    throw new SsrfError(`Refusing request to an internal host: ${host}`);
+  }
+  let addrs: { address: string; family: number }[];
+  try {
+    addrs = await new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const aborted = () => reject(signal.reason);
+      signal.addEventListener("abort", aborted, { once: true });
+      lookup(host, { all: true })
+        .then(resolve, reject)
+        .finally(() => {
+          signal.removeEventListener("abort", aborted);
+        });
+    });
+  } catch (diagnosticFailure) {
+    observeCaughtError(diagnosticFailure, "adapters/system/outbound-target");
+    signal.throwIfAborted();
+    throw new SsrfError(`Cannot resolve host: ${host}`);
+  }
+  if (addrs.length === 0) throw new SsrfError(`Host does not resolve: ${host}`);
+  // EVERY answer must be clear of the tailnet: one that is not means the name
+  // can land on it, whatever the others say.
+  for (const a of addrs) {
+    if (isTailnetIp(a.address)) throw refused();
+  }
+  const chosen = addrs.find((a) => a.family === 4) ?? addrs[0];
+  return { ip: chosen.address, family: chosen.family };
+}

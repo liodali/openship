@@ -99,8 +99,9 @@ export const ProjectSidebar = () => {
   }
 
   return (
-    <div className="space-y-4 lg:sticky lg:top-6 lg:self-start">
-      <div className="bg-card rounded-2xl border border-border/50 p-5">
+    <div className="min-w-0 space-y-4 lg:sticky lg:top-6 lg:self-start">
+      {/* Keep the card and its contents within the sidebar's grid track. */}
+      <div className="bg-card min-w-0 rounded-2xl border border-border/50 p-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">
             {projectData.isApp && projectData.appTemplateId && (
@@ -150,9 +151,11 @@ export const ProjectSidebar = () => {
                     domains={domains}
                     value={activeDomain}
                     onChange={setSelectedDomain}
+                    align="left"
+                    className="flex-1"
                   />
                 ) : (
-                  <span className="truncate text-sm font-medium text-foreground">{displayUrl}</span>
+                  <span title={displayUrl} className="min-w-0 truncate text-sm font-medium text-foreground">{displayUrl}</span>
                 )}
                 {domainPending && (
                   <span className="shrink-0 text-xs text-warning">{t.projectSettings.domains.status.pending}</span>
@@ -187,7 +190,7 @@ export const ProjectSidebar = () => {
               // to add one (never synthesize a fake slug domain). On a desktop
               // dashboard managing a remote server, also offer "Open" to reach
               // the app now via the SSH tunnel.
-              <div className="flex items-center gap-2">
+              <div className="mt-1 flex items-center gap-2">
                 {canOpenLocal ? (
                   <button
                     type="button"

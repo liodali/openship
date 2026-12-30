@@ -69,6 +69,7 @@ import { gitRoutes } from "./modules/git/git.routes";
 import * as githubAuth from "@repo/platform/engine/modules/github/github.auth";
 import { settingsRoutes } from "./modules/settings/settings.routes";
 import { tokenRoutes } from "./modules/tokens/token.routes";
+import { tofuStateRoutes } from "./modules/tofu-state/tofu-state.routes";
 import { mcpRoutes } from "./modules/mcp/mcp.routes";
 import { assistantRoutes } from "./modules/assistant/assistant.routes";
 import { notificationsRoutes } from "./modules/notifications/notifications.routes";
@@ -78,6 +79,7 @@ import { backupRoutes } from "./modules/backups/backup.routes";
 import { auditRoutes } from "./modules/audit/audit.routes";
 import { permissionsRoutes } from "./modules/permissions/permissions.routes";
 import { backupDestinationRoutes } from "./modules/backup-destinations/destination.routes";
+import { discoveryRoutes } from "./modules/discovery/discovery.routes";
 import { reconcileAllSchedules } from "@repo/platform/engine/modules/backups/triggers/cron";
 import { reconcileJobs, runScheduledJob } from "@repo/platform/engine/modules/jobs/job.service";
 import { scheduleBillingAnniversary } from "@repo/platform/engine/modules/billing/billing-anniversary.cron";
@@ -223,6 +225,7 @@ app.route("/api/projects/:id/connections", projectConnectionRoutes);
 app.route("/api/projects/:id/storage", projectStorageRoutes);
 app.route("/api/deployments", deploymentRoutes);
 app.route("/api/domains", domainRoutes);
+app.route("/api/discovery", discoveryRoutes);
 app.route("/api/dns", dnsRoutes);
 app.route("/api/credentials", credentialRoutes);
 app.route("/api/webhooks", webhookRoutes);
@@ -233,6 +236,7 @@ app.route("/api/git", gitRoutes);
 app.route("/api/analytics", analyticsRoutes);
 app.route("/api/settings", settingsRoutes);
 app.route("/api/tokens", tokenRoutes);
+app.route("/api/tofu-state", tofuStateRoutes);
 app.route("/api/mcp", mcpRoutes);
 app.route("/api/assistant", assistantRoutes);
 app.route("/api/chat-apps", chatAppRoutes);
@@ -557,6 +561,16 @@ async function startControllerBackground(): Promise<void> {
             ),
           );
       }
+
+      // Self-hosted: the discovery sweep (docs/docker-service-discovery-plan.md,
+      // step 5) — 60-second scan/reconcile/repair for every enabled server, with
+      // the startup inventory and lifecycle-event watchers arming inside it.
+      // Cheap when no server has discovery enabled.
+      void import("@repo/platform/engine/modules/discovery/discovery-sweep")
+        .then(({ startDiscoverySweep }) => startDiscoverySweep())
+        .catch(() =>
+          errorDiagnostics.warn("api/app", "[discovery-sweep] could not start; the next tick retries."),
+        );
 
       // Self-hosted only: backfill per-project GitHub webhook secrets for
       // auto-deploy projects registered before per-project secrets were wired

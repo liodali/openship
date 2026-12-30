@@ -5,6 +5,14 @@ import type { ExecutionContext } from "@repo/platform";
 import { getRoutingBaseDomain } from "@repo/platform/engine/lib/routing-domains";
 import { seedDeployment, seedOrg, seedProject, seedService, seedServiceDeployment, setActive } from "../../helpers/seed";
 
+/* The fork gates synthesized free hostnames on a managed base domain
+ * (routing-domains.ts -> managedFreeRoutingAvailable). This suite plans one
+ * and reads its hostname from getRoutingBaseDomain(), so give the real env
+ * module that base before it parses. */
+vi.hoisted(() => {
+  process.env.HOST_DOMAIN = "opsh.io";
+});
+
 const io = vi.hoisted(() => ({
   events: [] as string[],
   reuse: vi.fn(),

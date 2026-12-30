@@ -6,7 +6,7 @@ import { Icon as UiIcon } from "@repo/ui/icons";
 import * as CountryFlags from "country-flag-icons/react/3x2";
 import { useI18n } from "@/components/i18n-provider";
 import { BlurIp } from "@/components/BlurIp";
-import { cloudflareSshUrl } from "@repo/core";
+import { cloudflareSshUrl, connectionChoiceFor } from "@repo/core";
 
 /** ISO-3166-1 alpha-2 → flag component (same source the servers list uses). */
 const FLAGS = CountryFlags as Record<string, React.ComponentType<{ title?: string; className?: string }>>;
@@ -17,6 +17,7 @@ interface ConnectionServer {
   sshUser?: string | null;
   sshAuthMethod?: string | null;
   sshTransport?: "direct" | "cloudflare";
+  connectionNetwork?: "default" | "tailscale";
   /** ISO country for the host IP; null for hostnames/private IPs. */
   country?: string | null;
 }
@@ -26,7 +27,9 @@ interface ConnectionServer {
 export function ServerConnectionCard({ server }: { server: ConnectionServer }) {
   const { t } = useI18n();
   const d = t.servers.detail;
-  const isCloudflare = server.sshTransport === "cloudflare";
+  const connection = connectionChoiceFor(server);
+  const isCloudflare = connection === "cloudflare";
+  const isTailscale = connection === "tailscale";
   let accessUrl: string | undefined;
   if (isCloudflare) {
     try { accessUrl = cloudflareSshUrl(server.sshHost); } catch (diagnosticFailure) {
@@ -68,12 +71,23 @@ export function ServerConnectionCard({ server }: { server: ConnectionServer }) {
 
         <Row icon={<UiIcon name="key" className="size-4 text-muted-foreground" />} label={d.auth}>
           <span className="text-sm font-medium text-foreground">
-            {server.sshAuthMethod === "agent" ? t.servers.form.agent : server.sshAuthMethod === "key" ? d.authSshKey : d.authPassword}
+            {server.sshAuthMethod === "tailscale"
+                ? d.authTailscale
+                : server.sshAuthMethod === "agent"
+                  ? t.servers.form.agent
+                  : server.sshAuthMethod === "key"
+                    ? d.authSshKey
+                    : d.authPassword}
           </span>
         </Row>
         {isCloudflare && <Row icon={<UiIcon name="cloud" className="size-4 text-warning" />} label={t.servers.sshTransport.label}>
           <span className="text-sm font-medium text-foreground">Cloudflare Access</span>
         </Row>}
+        {!isCloudflare && isTailscale && (
+          <Row icon={<UiIcon name="network" className="size-4 text-muted-foreground" />} label={t.servers.sshTransport.label}>
+            <span className="text-sm font-medium text-foreground">{t.servers.sshTransport.tailscale}</span>
+          </Row>
+        )}
         {accessUrl && <a href={accessUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
           {t.servers.sshTransport.openAccess}
           <UiIcon name="external-link" className="size-3.5" />

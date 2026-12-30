@@ -84,7 +84,7 @@ import { addAbortSignal, PassThrough, Writable, type Readable } from "node:strea
 import { relative, sep } from "node:path";
 import { resolveDockerBuildArgs } from "./docker-build-args";
 import { imageStartCommand, nodeOutputOptions } from "./node-output";
-import { dockerContainerStatus, dockerPublishedPortInfo, stabilitySampleFromDockerInspect } from "./docker-container-info";
+import { dockerContainerStatus, dockerPublishedPortInfo, discoveryContainerViewFromDockerInspect, stabilitySampleFromDockerInspect } from "./docker-container-info";
 import { applyDockerEnvironment, type DockerEnvironmentOptions } from "./docker-environment";
 import { DEFAULT_CONTAINER_LOG_CONFIG } from "../container-logging";
 import { demuxDockerStream } from "./docker-demux";
@@ -238,6 +238,7 @@ import {
   type ComposeGpuConfig,
   type ComposeHealthcheck,
   type StackRole,
+  type DiscoveryContainerView,
 } from "@repo/core";
 import {
   dockerResourceLimits,
@@ -264,6 +265,16 @@ import {
   LegacyBuildContainerTracker,
   type LegacyBuildContainerTermination,
 } from "./docker-build-container-tracker";
+import {
+  daemonEngineName,
+  daemonProbeCacheKey,
+  daemonSupportsBuildKitSession,
+  isBuildKitSessionUnavailable,
+  resolveDockerodeBuilderMode,
+  type DockerodeBuilderMode,
+} from "./docker-builder-mode";
+import { Agent as HttpAgent } from "node:http";
+import { Agent as HttpsAgent } from "node:https";
 
 // ─── Connection config ───────────────────────────────────────────────────────
 export type DockerConnectionOptions = DockerTransportOptions & {
@@ -339,6 +350,23 @@ function newBuildOwnershipHost(): string {
   // the image nor changes classic-builder cache keys. The random hostname is a
   // proof that an intermediate container belongs to this exact build request.
   return `openship-build-${randomUUID()}.invalid`;
+}
+
+/**
+ * Serialize a build's extra-host entries for the Engine API `POST /build`
+ * query string: a JSON array of `"host:ip"` strings, exactly as the spec
+ * defines the `extrahosts` parameter.
+ *
+ * A bare `host:ip` string only ever worked because dockerd parses the field
+ * leniently; strict daemons (Podman's Docker-compat API) reject it with
+ * `400 []string: decode slice: expect [ or n, but found h` before the build
+ * starts. JSON-encoding is spec-correct for dockerd too, so nothing changes
+ * there. (dockerode itself only pre-encodes `cachefrom` this way — see
+ * Docker.prototype.buildImage — and `labels`/`buildargs` are JSON-stringified
+ * by docker-modem's buildQuerystring because they are plain objects.)
+ */
+function engineApiExtraHosts(host: string): string {
+  return JSON.stringify([`${host}:127.0.0.1`]);
 }
 
 async function boundedBuildContainerCleanup(
@@ -828,6 +856,39 @@ export function packBuildContext(
 }
 
 /**
+ * Give the NEXT build request a never-pooled connection, and hand back the
+ * restore function. Used ONLY on the BuildKit→classic fallback.
+ *
+ * The aborted BuildKit upload leaves the daemon's keep-alive connection
+ * unreadable at one end, and the classic retry shipped on that pooled socket
+ * arrives with an EMPTY context — Podman answers
+ * "stat /var/tmp/libpod_builder<N>/build/Dockerfile: no such file or
+ * directory" (verified live on Podman 5.8.2 rootless; every isolated piece —
+ * context dir, packed tar, direct curl of the same tar — builds fine, only the
+ * two-attempt sequence fails). docker-modem honors an instance-level `agent`
+ * (modem.js: `if (this.agent) optionsf.agent = this.agent`) and otherwise
+ * rides `http.globalAgent`, keep-alive by default on Node 19+ and Bun — so a
+ * per-request fresh agent is exactly the seam that stops the retry from
+ * inheriting the aborted socket. Restoring is identity-guarded so two
+ * concurrent builds on one runtime can't clobber each other's swap.
+ */
+export function useFreshBuildConnection(docker: { modem?: unknown }): () => void {
+  const modem = docker.modem as { agent?: unknown; protocol?: unknown } | undefined;
+  if (!modem || typeof modem !== "object") return () => {};
+  // https modems must get an https.Agent — node rejects a protocol-mismatched
+  // agent with ERR_INVALID_PROTOCOL. SSH modems override the agent entirely in
+  // modem.buildRequest, making this swap a harmless no-op there.
+  const fresh = modem.protocol === "https"
+    ? new HttpsAgent({ keepAlive: false })
+    : new HttpAgent({ keepAlive: false });
+  const previous = modem.agent;
+  modem.agent = fresh;
+  return () => {
+    if (modem.agent === fresh) modem.agent = previous;
+  };
+}
+
+/**
  * Convert a parsed compose healthcheck into a Docker Engine Healthcheck object.
  * `test` string → `["CMD-SHELL", cmd]`; `test` array → `["CMD", ...argv]`;
  * `disable` → `["NONE"]` (turns off an image's baked-in check). Returns
@@ -1245,6 +1306,7 @@ export class DockerRuntime implements RuntimeAdapter {
     "projectContainerSweep",
     "deploymentContainerQuery",
     "hostContainerQuery",
+    "discoveryInspection",
     "stabilityProbe",
     "containerEvents",
     // Docker implements `inContainerExecutor` but had never DECLARED the capability.
@@ -2338,6 +2400,10 @@ OPENSHIP_BASES_PY`, { timeout: 5_000 });
     }
 
     // Centralized clone assembly (token / relay / ssh / ambient) — see git-clone.ts.
+    // Deliberately NO buildSsh: this clone executes ON THE TARGET SERVER via the
+    // executor, and the build SSH identity (OPENSHIP_BUILD_SSH_DIR → /root/.ssh)
+    // is mounted only inside the API container. An SSH-alias submodule here
+    // keeps the HTTPS-only rewrite and fails with git's own transport error.
     const gitInvocation = assembleGitClone({
       repoUrl: config.repoUrl,
       gitToken: config.gitToken,
@@ -2611,12 +2677,101 @@ OPENSHIP_BASES_PY`, { timeout: 5_000 });
    * Remote builds use the existing protected BuildKit worker, which enforces
    * resource limits on the worker container rather than on the build API call.
    */
+  /**
+   * One /version probe per daemon (cached in docker-builder-mode): does this
+   * daemon provably lack dockerd's embedded BuildKit (`/session`)? On Podman
+   * the BuildKit attempt can never work, and aborting its in-flight upload
+   * taints the pooled connection the classic retry would reuse (the
+   * empty-context bug). Returning true means: skip the BuildKit attempt and
+   * go straight to the classic builder. `null` (couldn't tell) keeps the
+   * reactive two-attempt fallback.
+   */
+  private async probeDaemonSkipsBuildKit(log: BuildLogger): Promise<boolean> {
+    let supports: boolean | null = null;
+    try {
+      const key = daemonProbeCacheKey(this.docker.modem as never);
+      if (key) {
+        supports = await daemonSupportsBuildKitSession(key, () => this.docker.version());
+      }
+    } catch (error) {
+      observeCaughtError(error, "adapters/runtime/docker");
+    }
+    if (supports === false) {
+      log.log(
+        "Daemon is Podman (probed via /version) — it has no BuildKit session endpoint, so this BuildKit-syntax Dockerfile is built with the classic builder directly.",
+        "warn",
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * The daemon's engine ("podman" | "docker"), probed once per RUNTIME from the
+   * same cached GET /version payload `probeDaemonSkipsBuildKit` reads — so the
+   * logs say Podman on a podman host at zero extra round trips, and the BuildKit
+   * decision below reuses the payload this call already fetched. undefined =
+   * the probe could not classify (unreachable daemon, transport without stable
+   * coordinates); callers keep the Docker wording, which stays true of the
+   * Docker-API surface every other step in the log names.
+   */
+  private daemonEnginePromise?: Promise<"docker" | "podman" | undefined>;
+
+  private daemonEngine(): Promise<"docker" | "podman" | undefined> {
+    return (this.daemonEnginePromise ??= (async () => {
+      try {
+        const key = daemonProbeCacheKey(this.docker.modem as never);
+        if (!key) return undefined;
+        return await daemonEngineName(key, () => this.docker.version());
+      } catch (error) {
+        observeCaughtError(error, "adapters/runtime/docker");
+        return undefined;
+      }
+    })());
+  }
+
+  /** The word the logs use for the daemon behind this runtime. */
+  private async daemonWord(): Promise<string> {
+    return (await this.daemonEngine()) === "podman" ? "Podman" : "Docker";
+  }
+
   private selectDockerodeBuilder(
     config: BuildConfig,
     requiresBuildKit: boolean,
     log: BuildLogger,
+    opts: { mode?: DockerodeBuilderMode; forceClassic?: boolean } = {},
     requiresSecrets = false,
   ): { options: { version?: "2" }; trace?: BuildKitTraceDecoder } {
+    // The mode is resolved once per BUILD by the caller (it also gates the
+    // /session fallback there), so every attempt of one build agrees.
+    const mode = opts.mode ?? resolveDockerodeBuilderMode();
+
+    // The internal fallback after a BuildKit-session 404, or an operator's
+    // explicit OPENSHIP_BUILDER_MODE=classic: same result, different reason.
+    if (opts.forceClassic || mode === "classic") {
+      if (requiresBuildKit && mode === "classic") {
+        log.log(
+          "OPENSHIP_BUILDER_MODE=classic — building with the classic builder despite BuildKit-only syntax (RUN --mount, a heredoc or a syntax directive). The build fails if this daemon's classic builder cannot handle that syntax.",
+          "warn",
+        );
+      }
+      return { options: {} };
+    }
+
+    if (mode === "buildkit") {
+      log.log("OPENSHIP_BUILDER_MODE=buildkit — building with BuildKit.");
+      if (Object.keys(dockerBuildResourceLimits(config.resources)).length > 0) {
+        log.log(
+          "Build CPU/memory limits are not enforced under BuildKit — this build runs uncapped.",
+          "warn",
+        );
+      }
+      return { options: { version: "2" }, trace: new BuildKitTraceDecoder() };
+    }
+
+    // Upstream: a selected Dockerfile stage builds classic when the operator
+    // picked no target or the build is capped, and a capped target build must
+    // fail loudly — the Engine API cannot enforce limits before the stage.
     const capped = Object.keys(dockerBuildResourceLimits(config.resources)).length > 0;
     if (!requiresBuildKit && (!config.buildTarget || capped)) {
       if (config.buildTarget) {
@@ -2683,83 +2838,159 @@ OPENSHIP_BASES_PY`, { timeout: 5_000 });
     log: BuildLogger,
     cancelSignal?: AbortSignal,
   ): Promise<BaseImageReceipt[] | undefined> {
-    log.log(`Streaming build context to Docker daemon - image tag: ${tag}`);
+    log.log(`Streaming build context to ${await this.daemonWord()} daemon - image tag: ${tag}`);
     let pin: Awaited<ReturnType<DockerRuntime["pinBuildBaseImages"]>>;
-    let builder: ReturnType<DockerRuntime["selectDockerodeBuilder"]>;
     let secrets: ReadonlyMap<string, string> | undefined;
+    // Build environment secrets exist only for a generated (non-repository)
+    // Dockerfile, and they require BuildKit.
+    const requiresSecrets = !buildContext.usesRepositoryDockerfile;
+    // One build, at most two attempts. When BuildKit was selected and the
+    // daemon turns out to have no `/session` endpoint (Podman implements the
+    // Docker compat API but not dockerd's embedded buildkit), the first
+    // attempt fails before a single layer compiles — the same context is then
+    // re-sent through the classic builder. Each attempt packs its own tar
+    // stream: a request body can be consumed only once. An explicit
+    // OPENSHIP_BUILDER_MODE=buildkit pin is honoured verbatim: no fallback,
+    // the build fails with the daemon's own error (a silent switch to the
+    // classic builder would change the build's resource semantics).
+    const mode = resolveDockerodeBuilderMode();
     try {
       // Validate before opening an archive stream or allocating a builder.
-      secrets = buildContext.usesRepositoryDockerfile ? undefined : dockerBuildSecrets(config);
-      builder = this.selectDockerodeBuilder(config, buildContext.requiresBuildKit, log, !buildContext.usesRepositoryDockerfile);
+      secrets = requiresSecrets ? dockerBuildSecrets(config) : undefined;
       pin = await this.pinBuildBaseImages(config, buildContext.buildContextDir, buildContext.dockerfileName, log, cancelSignal);
     } catch (error) {
       await buildContext.cleanup();
       throw error;
     }
 
-    const { body, abortSignal, abort, detachCancellation, takeError } = packBuildContext(
-      buildContext.buildContextDir,
-      buildContext.contextEntries,
-      cancelSignal,
-      buildContext.ignoreContextPath,
-    );
-
-    const buildLimits = dockerBuildResourceLimits(config.resources);
-    const ownershipHost = builder.options.version !== "2" ? newBuildOwnershipHost() : null;
-    const diagnosticContext: DockerBuildDiagnosticContext = {
-      configuredMemoryMb: config.resources.memoryMb,
-      // Engine API build limits work only with the classic builder. The
-      // BuildKit selection above already logs that its build runs uncapped.
-      memoryLimitApplied: builder.options.version !== "2" && buildLimits.memory !== undefined,
-    };
-
+    // Proactive Podman skip (docker-builder-mode probe): when the daemon
+    // provably can't serve /session, the BuildKit attempt would only abort an
+    // in-flight upload and taint the connection the retry reuses. Unknown
+    // daemons keep the reactive fallback below.
+    const skipBuildKit = mode === "auto" && buildContext.requiresBuildKit
+      && (await this.probeDaemonSkipsBuildKit(log));
+    // Restored when the build settles — see useFreshBuildConnection.
+    let restoreBuildConnection: (() => void) | null = null;
     try {
+      // Upstream's durable build-cache protection (pending bootstrap images are
+      // shielded from the pre-build prune). Once per BUILD, not per attempt —
+      // a fallback retry must not re-prune what the first attempt retained.
       await this.retainNativeBuildCache(log);
-      const stream = await buildDockerImage(this.docker, body, {
-        t: tag,
-        pull: config.refreshBaseImages === true,
-        dockerfile: buildContext.dockerfileName,
-        target: config.buildTarget,
-        labels: this.labels({ projectId: config.projectId, sessionId: config.sessionId }),
-        buildargs: resolveDockerBuildArgs(config, buildContext.usesRepositoryDockerfile),
-        // Omitted entirely unless the project set a build cap — a self-hosted
-        // build should be free to use the machine (a production build often
-        // needs several GB). Opt-in only; see dockerBuildResourceLimits.
-        ...buildLimits,
-        ...(ownershipHost && { extrahosts: `${ownershipHost}:127.0.0.1` }),
-        forcerm: true,
-        ...builder.options,
-        abortSignal,
-      }, secrets);
-      detachCancellation();
+      for (let attempt = 0; ; attempt++) {
+        const forceClassic = attempt > 0 || skipBuildKit;
+        // Select the builder BEFORE packing the context: a secure build whose
+        // BuildKit run could not honour the configured CPU/memory caps is
+        // rejected here, before any upload starts.
+        const builder = this.selectDockerodeBuilder(
+          config,
+          buildContext.requiresBuildKit,
+          log,
+          { mode, forceClassic },
+          requiresSecrets,
+        );
+        const { body, abortSignal, abort, detachCancellation, takeError } = packBuildContext(
+          buildContext.buildContextDir,
+          buildContext.contextEntries,
+          cancelSignal,
+          buildContext.ignoreContextPath,
+        );
 
-      log.log("Connected to Docker daemon. Build output follows:");
-      await this.streamDockerodeBuild(stream, log, {
-        trace: builder.trace,
-        diagnosticContext,
-        abortBuild: abort,
-        cancelSignal,
-        ...(ownershipHost && {
-          legacyBuilder: { expectedMemoryBytes: buildLimits.memory, ownershipHost },
-        }),
-      });
-      log.log("Docker daemon finished streaming build output. Finalizing image...\n");
-    } catch (err) {
-      observeCaughtError(new Error(log.errorMessage(err)), "adapters/runtime/docker");
-      // A context-pack failure aborts the request, so the rejection here is the
-      // abort, not the real cause — prefer the captured pack error.
-      const contextErr = takeError();
-      throw contextErr
-        ? new Error(`Failed to read Docker build context: ${safeErrorMessage(contextErr)}`, {
-            cause: contextErr,
-          })
-        : err;
+        const buildLimits = dockerBuildResourceLimits(config.resources);
+        const ownershipHost = builder.options.version !== "2" ? newBuildOwnershipHost() : null;
+        const diagnosticContext: DockerBuildDiagnosticContext = {
+          configuredMemoryMb: config.resources.memoryMb,
+          // Engine API build limits work only with the classic builder. The
+          // BuildKit selection above already logs that its build runs uncapped.
+          memoryLimitApplied: builder.options.version !== "2" && buildLimits.memory !== undefined,
+        };
+
+        try {
+          // Upstream's buildDockerImage owns an explicit BuildKit session with a
+          // gRPC health service (#1488): BuildKit probes every 5s and drops the
+          // session dockerode's implicit dial never kept alive. On classic
+          // builders it is a plain docker.buildImage call.
+          const stream = await buildDockerImage(this.docker, body, {
+            t: tag,
+            pull: config.refreshBaseImages === true,
+            dockerfile: buildContext.dockerfileName,
+            target: config.buildTarget,
+            labels: this.labels({ projectId: config.projectId, sessionId: config.sessionId }),
+            buildargs: resolveDockerBuildArgs(config, buildContext.usesRepositoryDockerfile),
+            // Omitted entirely unless the project set a build cap — a self-hosted
+            // build should be free to use the machine (a production build often
+            // needs several GB). Opt-in only; see dockerBuildResourceLimits.
+            ...buildLimits,
+            ...(ownershipHost && { extrahosts: engineApiExtraHosts(ownershipHost) }),
+            forcerm: true,
+            ...builder.options,
+            abortSignal,
+          }, secrets);
+          detachCancellation();
+
+          log.log(`Connected to ${await this.daemonWord()} daemon. Build output follows:`);
+          await this.streamDockerodeBuild(stream, log, {
+            trace: builder.trace,
+            diagnosticContext,
+            abortBuild: abort,
+            cancelSignal,
+            ...(ownershipHost && {
+              legacyBuilder: { expectedMemoryBytes: buildLimits.memory, ownershipHost },
+            }),
+          });
+          log.log(`${await this.daemonWord()} daemon finished streaming build output. Finalizing image...\n`);
+          return pin.baseImages;
+        } catch (err) {
+          observeCaughtError(new Error(log.errorMessage(err)), "adapters/runtime/docker");
+          // A context-pack failure aborts the request, so the rejection here is the
+          // abort, not the real cause — prefer the captured pack error.
+          const contextErr = takeError();
+          const failure = contextErr
+            ? new Error(`Failed to read Docker build context: ${safeErrorMessage(contextErr)}`, {
+                cause: contextErr,
+              })
+            : err;
+          // The BuildKit→classic fallback: only for a session-endpoint 404 on a
+          // BuildKit attempt — never under an explicit buildkit pin, for a
+          // context failure (ours, not the daemon's), or a genuine build error.
+          if (
+            !forceClassic &&
+            mode !== "buildkit" &&
+            !contextErr &&
+            builder.options.version === "2" &&
+            isBuildKitSessionUnavailable(err)
+          ) {
+            log.log(
+              "This daemon has no BuildKit session endpoint (Podman's Docker-compat API, or dockerd without buildkit) — retrying with the classic builder.",
+              "warn",
+            );
+            // The daemon never consumed this attempt's tar — stop tar-fs walking
+            // the context it would keep alive for the retry.
+            abort();
+            detachCancellation();
+            // The aborted upload leaves the pooled keep-alive connection
+            // unreadable — the classic retry on that socket ships an EMPTY
+            // context on Podman. Give the retry its own never-pooled
+            // connection (restored in the outer finally).
+            restoreBuildConnection?.();
+            restoreBuildConnection = useFreshBuildConnection(this.docker);
+            continue;
+          }
+          throw failure;
+        } finally {
+          detachCancellation();
+        }
+      }
     } finally {
-      detachCancellation();
+      // Back to the shared/pooled agent for everything after this build. Runs
+      // after the last attempt's stream is fully consumed, so the throwaway
+      // agent's sockets are already closed.
+      restoreBuildConnection?.();
       // Clean up only AFTER the daemon has fully consumed the context. dockerode's
       // buildImage promise resolves as soon as the response starts, while tar-fs
       // may still be walking contextDir — deleting it here (the old `finally`
-      // around buildImage alone) is exactly what raced the pack in #448.
+      // around buildImage alone) is exactly what raced the pack in #448. On the
+      // fallback path this runs only after the LAST attempt, so the re-pack has
+      // the same directory to walk again.
       try {
         await pin.restore();
       } finally {
@@ -2991,7 +3222,15 @@ OPENSHIP_BASES_PY`, { timeout: 5_000 });
 
     try {
       if (abort.signal.aborted) return cancelled();
-      log.log(`Build strategy: docker (${this.transport.description})\n`);
+      // The transport names the API ("Docker daemon"); the probe names the
+      // ENGINE behind it — on a podman host this line says Podman, which is
+      // what the operator is actually driving.
+      const engineWord = await this.daemonWord();
+      log.log(
+        `Build strategy: docker (${
+          this.transport.description.replace("Docker daemon", `${engineWord} daemon`)
+        })\n`,
+      );
 
       // Ensure the host is provisioned for Docker, but avoid doing a second
       // SSH bridge handshake before the real build request. The build call
@@ -3974,6 +4213,8 @@ OPENSHIP_BASES_PY`, { timeout: 5_000 });
           } else {
             // The shared tree belongs to the batch, so only restore this
             // Dockerfile here; outer cleanup runs after every service finishes.
+            // buildViaDockerode carries the fork's BuildKit→classic Podman
+            // fallback internally, so the batch path inherits it for free.
             baseImages = await this.buildViaDockerode(spec.config, {
               buildContextDir: buildContextDir ?? tree!.contextDir,
               contextEntries: contextEntries ?? [],
@@ -5327,6 +5568,24 @@ OPENSHIP_BASES_PY`, { timeout: 5_000 });
         : undefined,
       composeWorkingDir: labels["com.docker.compose.project.working_dir"] || undefined,
     };
+  }
+
+  /**
+   * Discovery scanner view of one container — the network-aware read the
+   * migration/live-state paths lack (docs/docker-service-discovery-plan.md).
+   * See `discoveryContainerViewFromDockerInspect` for what the view guarantees.
+   * Null when the container is gone — "removed" is a verdict the scanner
+   * consumes, not a transport error.
+   */
+  async getDiscoveryContainerView(containerId: string): Promise<DiscoveryContainerView | null> {
+    await this.assertContainerAccess(containerId);
+    try {
+      const data = await this.docker.getContainer(containerId).inspect();
+      return discoveryContainerViewFromDockerInspect(data, containerId);
+    } catch (err) {
+      if (isDockerNotFoundError(err)) return null;
+      throw err;
+    }
   }
 
   /** The image's baked-in default env (Config.Env). Discovery subtracts these

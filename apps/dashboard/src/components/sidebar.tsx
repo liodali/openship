@@ -13,6 +13,7 @@ import { useTheme } from "@/components/theme-provider";
 import { ThemeIcon } from "@/components/theme-icon";
 import { useBrandName, useI18n, interpolate } from "@/components/i18n-provider";
 import { Logo } from "@/components/logo";
+import { ForkBadge } from "@/components/fork-badge";
 import { useAuth } from "@/context/AuthContext";
 import { usePlatform } from "@/context/PlatformContext";
 import { useCloud } from "@/context/CloudContext";
@@ -80,7 +81,7 @@ export function Sidebar({
   securityCount?: number;
 } = {}) {
   const { user, logout } = useAuth();
-  const { selfHosted, deployMode, authMode, machineName, productView } = usePlatform();
+  const { selfHosted, deployMode, authMode, machineName, productView, version } = usePlatform();
   const { connected: cloudConnected, cloudUser } = useCloud();
   const isDesktop = deployMode === "desktop";
 
@@ -683,6 +684,14 @@ export function Sidebar({
               </button>
             )}
           </>
+        )}
+
+        {!collapsed && (
+          <div className="mt-2 flex min-w-0 items-center justify-center gap-2 px-2 text-[11px] text-muted-foreground" data-build-info>
+            {version && <span className="truncate" title={version}>v{version.replace(/^v/, "")}</span>}
+            {/* Fork marker (liodali/openship) — guarded by scripts/fork/patch-guard.mjs. */}
+            <ForkBadge />
+          </div>
         )}
 
         {/* Collapsed: surface logout when switcher is shown but popover

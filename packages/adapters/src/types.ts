@@ -695,6 +695,7 @@ export interface ProxyRouteConfig extends BaseRouteConfig {
   targetUrl: string;
   staticRoot?: never;
   notFound?: never;
+  unavailable?: never;
 }
 
 export interface StaticRouteConfig extends BaseRouteConfig {
@@ -702,6 +703,7 @@ export interface StaticRouteConfig extends BaseRouteConfig {
   staticRoot: string;
   targetUrl?: never;
   notFound?: never;
+  unavailable?: never;
   /**
    * This root is being ADOPTED from a proxy we're taking over, not produced by an
    * Openship build.
@@ -723,9 +725,26 @@ export interface PathRouteConfig extends BaseRouteConfig {
   notFound: true;
   targetUrl?: never;
   staticRoot?: never;
+  unavailable?: never;
 }
 
-export type RouteConfig = ProxyRouteConfig | StaticRouteConfig | PathRouteConfig;
+/**
+ * Backend withdrawn, hostname RETAINED: every path answers 503 with the Openship
+ * "Application temporarily unavailable" page (`EDGE_UNAVAILABLE_BODY`) while the
+ * vhost keeps its TLS blocks and both ACME challenge locations, so the certificate
+ * lifecycle continues (renewal needs a live vhost to answer challenges) and
+ * clients see an Openship-branded, no-store 503 instead of the default-server page
+ * under someone else's certificate. Written when a discovered service's container
+ * goes away; a later `registerRoute` with a `targetUrl` replaces it.
+ */
+export interface UnavailableRouteConfig extends BaseRouteConfig {
+  unavailable: true;
+  targetUrl?: never;
+  staticRoot?: never;
+  notFound?: never;
+}
+
+export type RouteConfig = ProxyRouteConfig | StaticRouteConfig | PathRouteConfig | UnavailableRouteConfig;
 
 /** An operator-supplied certificate to install verbatim (no ACME). */
 export interface ManualCert {
@@ -740,6 +759,21 @@ export interface SslResult {
   /** ISO expiry of the issued cert. Empty when no valid cert was read. */
   expiresAt: string;
   issuer: string;
+  /**
+   * True when the served certificate was issued by a PUBLIC ACME CA (certbot
+   * can renew it). This is POSITIVE proof of Let's Encrypt material — provider
+   * switches must require it before re-labeling a domain's inventory, because
+   * an issuer display string can coincide with other CAs' labels.
+   */
+  renewable?: boolean;
+  /**
+   * SHA-256 fingerprint of the SERVED certificate (X509Certificate.fingerprint256
+   * form — colon-separated hex), when a real certificate was read. This is what
+   * lets callers prove "the edge is serving EXACTLY this certificate" without
+   * re-reading PEMs: crash-recovery between an install and its database commit
+   * compares this against the intended fingerprint instead of reinstalling.
+   */
+  fingerprint?: string;
   /**
    * True only when a real certificate was read and parsed (expiresAt is then
    * valid). When false, `reason` explains why — which lets the persistence
@@ -816,6 +850,24 @@ export interface SshConfig {
   sshJumpHost?: string;
   /** Fixed SSH transport; executable paths and arbitrary proxy commands are never request inputs. */
   sshTransport?: "direct" | "cloudflare";
+  /** Network layer of the dial. "tailscale": host is pinned through the tailnet
+   *  resolver (100.64.0.0/10 only); SSH credentials and host-key checks unchanged. */
+  connectionNetwork?: "default" | "tailscale";
+  /**
+   * Tailscale SSH: the destination's tailscaled is the SSH server, and it
+   * authenticates by tailnet identity — no password, key or agent is sent. It
+   * refuses a connection the tailnet's SSH policy does not allow by sending the
+   * reason as an SSH banner and closing, so diagnostics read that banner.
+   */
+  tailscaleSsh?: boolean;
+  /**
+   * Whether this connection may use the controller's own tailnet membership.
+   * Set by `buildSshConfig` from the operator-identity gate. When it is not
+   * set, the dial refuses a tailnet destination however the address was
+   * spelled — so neither a label nor a dummy password can borrow the
+   * controller's identity. The host channel to our own box is exempt.
+   */
+  tailnetAuthorized?: boolean;
   /** Allowlisted `ssh` connection tuning arguments. Honored by the system-ssh path. */
   sshArgs?: string;
   /**
