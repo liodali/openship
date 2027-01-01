@@ -8,6 +8,10 @@
  *   PUT    /<bucket>/<key>      → create/replace an object, or CopyObject when
  *          the x-amz-copy-source header is present (checkpoint backups)
  *   DELETE /<bucket>/<key>      → release a lock / remove a stack
+ *   + multipart for large checkpoints: POST ?uploads (create), PUT
+ *     ?partNumber&uploadId (part), POST ?uploadId (complete), DELETE
+ *     ?uploadId (abort), GET ?uploadId (ListParts). Parts are invisible
+ *     until Complete, exactly like S3.
  *
  * Every request is SigV4-verified (sigv4.ts) against the project's ACTIVE
  * issued credentials: revoking, expiring or deleting a credential makes the
@@ -21,6 +25,13 @@ import { Hono, type Context } from "hono";
 import { createEncryption } from "@repo/db/encryption";
 import { repos } from "@repo/db";
 import { accessKeyIdOf, masterSecret, masterSecretConfigured, verifySigV4 } from "./sigv4";
+import {
+  abortUpload,
+  completeUpload,
+  initiateUpload,
+  listParts,
+  putPart,
+} from "./multipart-store";
 
 export const pulumiS3Routes = new Hono();
 
@@ -120,14 +131,46 @@ pulumiS3Routes.all("*", async (c) => {
 
   switch (c.req.method) {
     case "GET":
+      if (url.searchParams.has("uploadId") && !url.searchParams.get("partNumber")) {
+        return listPartsXml(c, projectId, bucket, key, url.searchParams.get("uploadId") as string);
+      }
       return getObject(c, projectId, key);
     case "HEAD":
       return headObject(c, projectId, key);
+    case "POST":
+      // Multipart: POST /key?uploads initiates; POST /key?uploadId=… completes.
+      if (url.searchParams.has("uploadId")) {
+        return completeMultipart(
+          c,
+          projectId,
+          bucket,
+          key,
+          url.searchParams.get("uploadId") as string,
+          await c.req.text().catch(() => ""),
+        );
+      }
+      if (url.searchParams.has("uploads")) {
+        return initiateMultipart(c, projectId, bucket, key);
+      }
+      return xmlError(c, "MethodNotAllowed", "POST requires ?uploads or ?uploadId", 405);
     case "PUT":
+      if (!c.req.header("x-amz-copy-source") && url.searchParams.has("uploadId")) {
+        return uploadPart(
+          c,
+          projectId,
+          key,
+          url.searchParams.get("uploadId") as string,
+          url.searchParams.get("partNumber"),
+          new Uint8Array(await c.req.arrayBuffer()),
+        );
+      }
       return c.req.header("x-amz-copy-source")
         ? copyObject(c, projectId, bucket, c.req.header("x-amz-copy-source") as string, key)
         : putObject(c, projectId, key);
     case "DELETE":
+      if (url.searchParams.has("uploadId")) {
+        return abortMultipart(c, projectId, url.searchParams.get("uploadId") as string);
+      }
       return deleteObject(c, projectId, key);
     default:
       return xmlError(c, "MethodNotAllowed", "Only GET, HEAD, PUT and DELETE are spoken here", 405);
@@ -206,6 +249,88 @@ async function copyObject(c: Context, projectId: string, bucket: string, copySou
 async function deleteObject(c: Context, projectId: string, key: string) {
   await repos.pulumiState.deleteObject(projectId, key);
   return c.body(null, 204);
+}
+
+// ─── Multipart upload (large checkpoints) ───────────────────────────────────
+// Pulumi's S3 layer switches to multipart for state bodies above ~8 MiB. The
+// four operations it uses: CreateMultipartUpload (?uploads), UploadPart
+// (?partNumber&uploadId), CompleteMultipartUpload (POST ?uploadId with the XML
+// part list) and AbortMultipartUpload (DELETE ?uploadId). Parts are invisible
+// until Complete — in-flight parts never appear in listings.
+
+function parsePartNumbers(completeBody: string): number[] {
+  return [...completeBody.matchAll(/<PartNumber>(\d+)<\/PartNumber>/g)].map((match) =>
+    Number.parseInt(match[1]!, 10),
+  );
+}
+
+async function initiateMultipart(c: Context, projectId: string, bucket: string, key: string) {
+  const { uploadId } = initiateUpload(projectId, key);
+  return new Response(
+    `<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${escapeXml(bucket)}</Bucket><Key>${escapeXml(key)}</Key><UploadId>${escapeXml(uploadId)}</UploadId></InitiateMultipartUploadResult>`,
+    { status: 200, headers: { "Content-Type": "application/xml" } },
+  );
+}
+
+async function uploadPart(
+  c: Context,
+  projectId: string,
+  key: string,
+  uploadId: string,
+  partNumberRaw: string | null,
+  data: Uint8Array,
+) {
+  const partNumber = Number.parseInt(partNumberRaw ?? "", 10);
+  if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) {
+    return xmlError(c, "InvalidArgument", "partNumber must be an integer between 1 and 10000", 400);
+  }
+  const part = putPart(projectId, uploadId, partNumber, data);
+  if (!part) return xmlError(c, "NoSuchUpload", "The upload does not exist for this project", 404);
+  return c.body(null, 200, { ETag: `"${part.etag}"` });
+}
+
+async function completeMultipart(
+  c: Context,
+  projectId: string,
+  bucket: string,
+  key: string,
+  uploadId: string,
+  completeBody: string,
+) {
+  const ordered = parsePartNumbers(completeBody);
+  if (ordered.length === 0) {
+    return xmlError(c, "InvalidRequest", "The CompleteMultipartUpload body carried no parts", 400);
+  }
+  const completed = completeUpload(projectId, uploadId, ordered);
+  if (!completed) {
+    // Unknown upload, wrong project, unknown part, or a non-ascending list.
+    return xmlError(c, "NoSuchUpload", "The upload does not exist, or the part list is invalid", 404);
+  }
+  const stored = await repos.pulumiState.putObject(projectId, key, completed.data);
+  return new Response(
+    `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Location>${escapeXml(new URL(c.req.url).origin)}/api/s3/${escapeXml(bucket)}/${escapeXml(key)}</Location><Bucket>${escapeXml(bucket)}</Bucket><Key>${escapeXml(key)}</Key><ETag>&quot;${stored.etag}-${completed.partCount}&quot;</ETag></CompleteMultipartUploadResult>`,
+    { status: 200, headers: { "Content-Type": "application/xml" } },
+  );
+}
+
+async function abortMultipart(c: Context, projectId: string, uploadId: string) {
+  abortUpload(projectId, uploadId); // S3 Abort is idempotent: gone is fine, unknown is fine too.
+  return c.body(null, 204);
+}
+
+async function listPartsXml(c: Context, projectId: string, bucket: string, key: string, uploadId: string) {
+  const parts = listParts(projectId, uploadId);
+  if (!parts) return xmlError(c, "NoSuchUpload", "The upload does not exist for this project", 404);
+  const contents = parts
+    .map(
+      (part) =>
+        `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>&quot;${part.etag}&quot;</ETag><Size>${part.size}</Size></Part>`,
+    )
+    .join("");
+  return new Response(
+    `<?xml version="1.0" encoding="UTF-8"?><ListPartsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${escapeXml(bucket)}</Bucket><Key>${escapeXml(key)}</Key><UploadId>${escapeXml(uploadId)}</UploadId><IsTruncated>false</IsTruncated>${contents}</ListPartsResult>`,
+    { status: 200, headers: { "Content-Type": "application/xml" } },
+  );
 }
 
 async function listObjects(c: Context, projectId: string, prefix: string) {

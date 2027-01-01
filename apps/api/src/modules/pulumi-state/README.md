@@ -24,10 +24,12 @@ Notes:
 
 - Pulumi CLI **v3.275+** stores project-mode state (`.pulumi/meta.yaml`,
   `.pulumi/stacks/<project>/…`). Older CLIs are refused by Pulumi itself.
-- The wire protocol speaks SigV4 only: list, get, head, put, delete and
-  CopyObject (Pulumi's checkpoint backups). `aws-chunked` streaming payloads
-  are rejected — set `request_checksum_calculation=when_required` if a client
-  attempts them.
+- The wire protocol speaks SigV4 only: list, get, head, put, delete,
+  CopyObject (Pulumi's checkpoint backups) and **multipart upload**
+  (Create/UploadPart/Complete/Abort/ListParts) for state bodies above
+  Pulumi's ~8 MiB single-put threshold. Parts are invisible until Complete,
+  exactly like S3; `aws-chunked` streaming payloads are rejected — set
+  `request_checksum_calculation=when_required` if a client attempts them.
 
 ## Issued credentials
 
@@ -105,6 +107,11 @@ existing sealed values unreadable (standard Pulumi behavior).
 - Backups of the same secret under two keys cannot both decrypt: if you
   restore a database backup taken under an older `BETTER_AUTH_SECRET`,
   credentials issued after that secret rotated must be re-issued.
+- Whole-instance exports travel the state objects verbatim and the
+  credentials through the platform's encrypted-column pipeline (decrypted on
+  export, re-sealed under the destination's key on import), so a restored
+  instance keeps its working credentials. Project transfers carry the state
+  objects but **drop credentials** — issue fresh ones on the destination.
 
 ## Migrations
 

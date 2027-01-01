@@ -27,7 +27,8 @@ vi.mock(import("@repo/db"), async (importOriginal) => {
     repos: {
       ...actual.repos,
     project: {
-      findById: async (id: string) => (id === "proj_test" ? { id, name: "Test" } : null),
+      findById: async (id: string) =>
+        id === "proj_test" || id === "proj_other" ? { id, name: "Test" } : null,
     },
     pulumiState: {
       getObject: async (p: string, k: string) => objects.get(`${p}|${k}`) ?? null,
@@ -116,7 +117,7 @@ function hmac(key: Buffer | string, data: string): Buffer {
 }
 
 /** The client side of SigV4 — exactly what the AWS SDK does. */
-function sign(method: string, path: string, query: string, body: string, secret: string) {
+function sign(method: string, path: string, query: string, body: string, secret: string, accessKeyId = PROJECT) {
   const date = "20261229T120000Z";
   const payloadHash = createHash("sha256").update(body).digest("hex");
   const headers: Record<string, string> = {
@@ -149,7 +150,7 @@ function sign(method: string, path: string, query: string, body: string, secret:
   const kSigning = hmac(kService, "aws4_request");
   const signature = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
   return {
-    authorization: `AWS4-HMAC-SHA256 Credential=${PROJECT}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
     "x-amz-content-sha256": payloadHash,
     "x-amz-date": date,
   };
@@ -167,12 +168,12 @@ async function issue(name: string): Promise<{ id: string; name: string; secretAc
   return { id: data.id, name: data.name, secretAccessKey: data.secretAccessKey };
 }
 
-async function request(method: string, pathWithQuery: string, body = "", secret: string) {
+async function request(method: string, pathWithQuery: string, body = "", secret: string, accessKeyId = PROJECT) {
   const [path, query = ""] = pathWithQuery.split("?");
-  const auth = sign(method, path, query, body, secret);
+  const auth = sign(method, path, query, body, secret, accessKeyId);
   const headers: Record<string, string> = { ...auth, "Content-Type": "application/octet-stream" };
   const init: RequestInit = { method, headers };
-  if (method === "PUT") init.body = body;
+  if (method === "PUT" || method === "POST") init.body = body;
   return pulumiS3Routes.request(pathWithQuery, init);
 }
 
@@ -345,6 +346,147 @@ describe("Pulumi S3 state backend", () => {
     expect(res.status).toBe(201);
     const data = (await res.json()).data;
     expect(data.expiresAt).toBeNull();
+  });
+
+  // ─── Multipart upload (large checkpoints) ─────────────────────────────────
+  // Pulumi's S3 layer multiparts state bodies above ~8 MiB; a backend without
+  // it breaks every subsequent operation that saves a large snapshot.
+
+  it("initiates, uploads parts, completes, then serves the assembled bytes", async () => {
+    const cred = await issue("multipart");
+    const keyPath = "/openship/.pulumi/stacks/acme/big/state.json";
+
+    const init = await request("POST", `${keyPath}?uploads`, "", cred.secretAccessKey);
+    expect(init.status).toBe(200);
+    const uploadId = (await init.text()).match(/<UploadId>([^<]+)<\/UploadId>/)?.[1];
+    expect(uploadId).toBeTruthy();
+
+    const part1 = "A".repeat(5 * 1024 * 1024);
+    const part2 = "B".repeat(1024);
+    const up1 = await request("PUT", `${keyPath}?partNumber=1&uploadId=${uploadId}`, part1, cred.secretAccessKey);
+    expect(up1.status).toBe(200);
+    expect(up1.headers.get("etag")).toBeTruthy();
+    const up2 = await request("PUT", `${keyPath}?partNumber=2&uploadId=${uploadId}`, part2, cred.secretAccessKey);
+    expect(up2.status).toBe(200);
+
+    // Parts are invisible until Complete: a list or a read of the key fails.
+    const midList = await request("GET", "/openship/?prefix=.pulumi/stacks/acme/big", "", cred.secretAccessKey);
+    expect(await midList.text()).not.toContain("big/state.json");
+    const midGet = await request("GET", keyPath, "", cred.secretAccessKey);
+    expect(midGet.status).toBe(404);
+
+    const complete = await request(
+      "POST",
+      `${keyPath}?uploadId=${uploadId}`,
+      '<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part><Part><PartNumber>2</PartNumber></Part></CompleteMultipartUpload>',
+      cred.secretAccessKey,
+    );
+    expect(complete.status).toBe(200);
+    expect(await complete.text()).toContain("<CompleteMultipartUploadResult");
+
+    // The assembled object is the exact part concatenation (nonempty history).
+    const get = await request("GET", keyPath, "", cred.secretAccessKey);
+    expect(get.status).toBe(200);
+    const assembled = await get.text();
+    expect(assembled.length).toBe(part1.length + part2.length);
+    expect(assembled.startsWith("AAAA")).toBe(true);
+    expect(assembled.endsWith(part2)).toBe(true);
+  });
+
+  it("a normal update and a destroy still work on a key that was imported as a large multipart object", async () => {
+    const cred = await issue("multipart-then-update");
+    const keyPath = "/openship/.pulumi/stacks/acme/imported/state.json";
+
+    // "Import": 12 MiB checkpoint through the multipart path.
+    const init = await request("POST", `${keyPath}?uploads`, "", cred.secretAccessKey);
+    const uploadId = (await init.text()).match(/<UploadId>([^<]+)<\/UploadId>/)?.[1]!;
+    const imported = "M".repeat(12 * 1024 * 1024);
+    await request("PUT", `${keyPath}?partNumber=1&uploadId=${uploadId}`, imported, cred.secretAccessKey);
+    const done = await request(
+      "POST",
+      `${keyPath}?uploadId=${uploadId}`,
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>",
+      cred.secretAccessKey,
+    );
+    expect(done.status).toBe(200);
+
+    // A NORMAL update after the import (pulumi up writing its checkpoint).
+    const update = await request("PUT", keyPath, '{"version":4,"updated":true}', cred.secretAccessKey);
+    expect(update.status).toBe(200);
+    const afterUpdate = await request("GET", keyPath, "", cred.secretAccessKey);
+    expect(await afterUpdate.text()).toBe('{"version":4,"updated":true}');
+
+    // And the destroy path (pulumi destroy / stack rm deleting state).
+    const destroy = await request("DELETE", keyPath, "", cred.secretAccessKey);
+    expect(destroy.status).toBe(204);
+    const afterDestroy = await request("GET", keyPath, "", cred.secretAccessKey);
+    expect(afterDestroy.status).toBe(404);
+  });
+
+  it("aborting a multipart upload releases its parts and the key stays absent", async () => {
+    const cred = await issue("multipart-abort");
+    const keyPath = "/openship/.pulumi/stacks/acme/aborted/state.json";
+    const init = await request("POST", `${keyPath}?uploads`, "", cred.secretAccessKey);
+    const uploadId = (await init.text()).match(/<UploadId>([^<]+)<\/UploadId>/)?.[1]!;
+    await request("PUT", `${keyPath}?partNumber=1&uploadId=${uploadId}`, "partial", cred.secretAccessKey);
+
+    const abort = await request("DELETE", `${keyPath}?uploadId=${uploadId}`, "", cred.secretAccessKey);
+    expect(abort.status).toBe(204);
+
+    const complete = await request(
+      "POST",
+      `${keyPath}?uploadId=${uploadId}`,
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>",
+      cred.secretAccessKey,
+    );
+    expect(complete.status).toBe(404);
+    const get = await request("GET", keyPath, "", cred.secretAccessKey);
+    expect(get.status).toBe(404);
+  });
+
+  it("rejects completing with a part that was never uploaded", async () => {
+    const cred = await issue("multipart-invalid");
+    const keyPath = "/openship/.pulumi/stacks/acme/invalid/state.json";
+    const init = await request("POST", `${keyPath}?uploads`, "", cred.secretAccessKey);
+    const uploadId = (await init.text()).match(/<UploadId>([^<]+)<\/UploadId>/)?.[1]!;
+    const complete = await request(
+      "POST",
+      `${keyPath}?uploadId=${uploadId}`,
+      "<CompleteMultipartUpload><Part><PartNumber>9</PartNumber></Part></CompleteMultipartUpload>",
+      cred.secretAccessKey,
+    );
+    expect(complete.status).toBe(404);
+    expect(await complete.text()).toContain("NoSuchUpload");
+  });
+
+  it("scopes multipart uploads to the signing project", async () => {
+    const cred = await issue("multipart-scope");
+    // A second project's credential: same shape, different access key.
+    const otherRes = await credentialEndpoints.request(`/projects/proj_other/pulumi-state-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "other-project" }),
+    });
+    expect(otherRes.status).toBe(201);
+    const other = (await otherRes.json()).data as { secretAccessKey: string };
+    const keyPath = "/openship/.pulumi/stacks/acme/scoped/state.json";
+    const init = await request("POST", `${keyPath}?uploads`, "", cred.secretAccessKey);
+    const uploadId = (await init.text()).match(/<UploadId>([^<]+)<\/UploadId>/)?.[1]!;
+
+    // The other project's credential cannot touch this upload — the part and
+    // the completion both fail closed instead of crossing project boundaries.
+    const cross = await request("PUT", `${keyPath}?partNumber=1&uploadId=${uploadId}`, "x", other.secretAccessKey, other.accessKeyId);
+    expect(cross.status).toBe(404);
+    const crossComplete = await request(
+      "POST",
+      `${keyPath}?uploadId=${uploadId}`,
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>",
+      other.secretAccessKey,
+      other.accessKeyId,
+    );
+    expect(crossComplete.status).toBe(404);
+    const get = await request("GET", keyPath, "", cred.secretAccessKey);
+    expect(get.status).toBe(404);
   });
 
 });

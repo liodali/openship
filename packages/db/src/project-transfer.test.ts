@@ -22,6 +22,31 @@ function reader(databaseProjectId: string): TransferRowReader {
 }
 
 describe("project transfer runtime ownership", () => {
+  it("carries Pulumi state objects but drops credentials for reissuance on the destination", async () => {
+    const rows: Record<string, Record<string, unknown>[]> = {
+      project: [{ id: "project-a", groupId: "group-a", organizationId: "org-a" }],
+      project_app: [{ id: "group-a", organizationId: "org-a" }],
+      // Checkpoints, history blobs and lock files — opaque bytes that must travel.
+      pulumi_state_objects: [
+        { id: "pso_1", projectId: "project-a", key: ".pulumi/stacks/prod/state.json", data: new Uint8Array([1, 2, 3]), etag: "aa", size: 3 },
+        { id: "pso_2", projectId: "project-a", key: ".pulumi/stacks/prod/state.json.bak", data: new Uint8Array([4, 5]), etag: "bb", size: 2 },
+      ],
+      // Sealed with the source instance's BETTER_AUTH_SECRET — undecryptable
+      // on the destination, so the transfer drops them (reissued there).
+      pulumi_state_credentials: [
+        { id: "psc_1", projectId: "project-a", name: "ci", secretHash: "h", encryptedSecret: "enc1:sealed", expiresAt: null, revokedAt: null },
+      ],
+    };
+    const read: TransferRowReader = async (table, column, values) =>
+      (rows[table] ?? []).filter((row) => values.includes(row[column]));
+    const result = await selectProjectTransfer(read, selection);
+    expect(result.tables.pulumi_state_objects).toHaveLength(2);
+    expect(result.tables.pulumi_state_credentials).toBeUndefined();
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("issue fresh credentials")]),
+    );
+  });
+
   it("does not transfer automatic security consent or replay source refresh attempts", async () => {
     const rows: Record<string, Record<string, unknown>[]> = {
       project: [{ id: "project-a", groupId: "group-a", organizationId: "org-a" }],
