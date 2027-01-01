@@ -1888,106 +1888,106 @@
     {
       "idx": 269,
       "version": "7",
-      "when": 1795223452999,
-      "tag": "0269_mail_newsletter_setup",
-      "breakpoints": true
-    },
-    {
-      "idx": 270,
-      "version": "7",
-      "when": 1795223453000,
-      "tag": "0270_project_static_publisher",
-      "breakpoints": true
-    },
-    {
-      "idx": 271,
-      "version": "7",
-      "when": 1795223453001,
-      "tag": "0271_management_trial",
-      "breakpoints": true
-    },
-    {
-      "idx": 272,
-      "version": "7",
-      "when": 1795223453002,
-      "tag": "0272_application_failure_reminder",
-      "breakpoints": true
-    },
-    {
-      "idx": 273,
-      "version": "7",
-      "when": 1795223453003,
-      "tag": "0273_server_usage",
-      "breakpoints": true
-    },
-    {
-      "idx": 277,
-      "version": "7",
-      "when": 1798055481053,
-      "tag": "0277_server_connection_network",
-      "breakpoints": true
-    },
-    {
-      "idx": 278,
-      "version": "7",
-      "when": 1798647474188,
-      "tag": "0284_upgrade_upstream_v2_1_5",
-      "breakpoints": true
-    },
-    {
-      "idx": 279,
-      "version": "7",
       "when": 1795237213000,
       "tag": "0269_server_discovery",
       "breakpoints": true
     },
     {
-      "idx": 280,
+      "idx": 270,
       "version": "7",
       "when": 1795237214000,
       "tag": "0270_discovery_tls_providers",
       "breakpoints": true
     },
     {
-      "idx": 281,
+      "idx": 271,
       "version": "7",
       "when": 1795237215000,
       "tag": "0271_discovery_tls_declarations",
       "breakpoints": true
     },
     {
-      "idx": 282,
+      "idx": 272,
       "version": "7",
       "when": 1795237216000,
       "tag": "0272_discovery_tls_policy_origin",
       "breakpoints": true
     },
     {
-      "idx": 283,
+      "idx": 273,
       "version": "7",
       "when": 1795237217000,
       "tag": "0273_discovery_tls_operations",
       "breakpoints": true
     },
     {
-      "idx": 284,
+      "idx": 274,
       "version": "7",
       "when": 1795237218000,
       "tag": "0274_discovery_tls_issuance",
       "breakpoints": true
     },
     {
-      "idx": 285,
+      "idx": 275,
       "version": "7",
       "when": 1795237219000,
       "tag": "0275_discovery_tls_issuance_credential",
       "breakpoints": true
     },
     {
-      "idx": 286,
+      "idx": 276,
       "version": "7",
       "when": 1798055479027,
       "tag": "0276_tofu_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 277,
+      "version": "7",
+      "when": 1795223452999,
+      "tag": "0269_mail_newsletter_setup",
+      "breakpoints": true
+    },
+    {
+      "idx": 278,
+      "version": "7",
+      "when": 1795223453000,
+      "tag": "0270_project_static_publisher",
+      "breakpoints": true
+    },
+    {
+      "idx": 279,
+      "version": "7",
+      "when": 1795223453001,
+      "tag": "0271_management_trial",
+      "breakpoints": true
+    },
+    {
+      "idx": 280,
+      "version": "7",
+      "when": 1795223453002,
+      "tag": "0272_application_failure_reminder",
+      "breakpoints": true
+    },
+    {
+      "idx": 281,
+      "version": "7",
+      "when": 1795223453003,
+      "tag": "0273_server_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 282,
+      "version": "7",
+      "when": 1798055481053,
+      "tag": "0277_server_connection_network",
+      "breakpoints": true
+    },
+    {
+      "idx": 283,
+      "version": "7",
+      "when": 1798647474188,
+      "tag": "0284_upgrade_upstream_v2_1_5",
       "breakpoints": true
     }
   ]
