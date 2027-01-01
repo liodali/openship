@@ -135,6 +135,7 @@ export * from "./assistant-automations";
 export * from "./assistant-agents";
 
 export * from "./tofu-state";
+export * from "./pulumi-state";
 
 export * from "./oauth-provider";
 
