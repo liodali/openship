@@ -914,13 +914,16 @@ export async function createPulumiStateCredential(c: Context) {
   // used to be a bypass ({"expiresInDays":"7"} minted a non-expiring
   // credential, 10000 sailed past the 365-day maximum). So the schema is
   // enforced HERE on the body this request actually carried, whatever its
-  // content type: an invalid body is a 400 and can never silently degrade.
+  // content type. A truly empty body is the schema's "no options" case; a
+  // malformed (e.g. truncated) body must never pass as that — it is a 400.
   const raw = await c.req.text().catch(() => "");
   let body: unknown = {};
-  try {
-    body = JSON.parse(raw);
-  } catch {
-    body = {};
+  if (raw.trim()) {
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return c.json({ error: "Invalid request body" }, 400);
+    }
   }
   if (!Value.Check(CreatePulumiStateCredentialBody, body)) {
     return c.json({ error: "Invalid request body" }, 400);

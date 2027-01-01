@@ -50,7 +50,14 @@ const mint = async (body: string, contentType: string) =>
 
 const minted = async (body: string, contentType: string) => {
   const res = await mint(body, contentType);
-  return { res, json: res.status === 201 ? ((await res.json()).data ?? {}) : ((await res.json()) ?? {}) };
+  const raw = await res.text();
+  let parsed: unknown = raw;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // plain-text error bodies (e.g. the validator's "Malformed JSON…")
+  }
+  return { res, text: raw, json: res.status === 201 ? ((parsed as { data?: unknown }).data ?? {}) : (parsed ?? {}) };
 };
 
 describe("POST /projects/:id/pulumi-state-credentials through the real router", () => {
@@ -104,6 +111,23 @@ describe("POST /projects/:id/pulumi-state-credentials through the real router", 
 
   it("rejects a non-string name over a NON-JSON content type", async () => {
     const { res } = await minted(JSON.stringify({ name: 42 }), "text/plain");
+    expect(res.status).toBe(400);
+  });
+
+  it("a truncated (malformed) JSON body is a 400 — never a silently non-expiring credential", async () => {
+    // The reviewer's repro: a cut-off body still CONTAINS "expiresInDays":7 —
+    // treating it as "no fields provided" would mint a non-expiring credential.
+    const { res } = await minted('{"name":"truncated","expiresInDays":7', "text/plain");
+    expect(res.status).toBe(400);
+    const listed = await app.request(`/api/projects/${projectId}/pulumi-state-credentials`, {
+      headers: { ...owner.auth },
+    });
+    const names = ((await listed.json()).data ?? []).map((row: { name: string }) => row.name);
+    expect(names).not.toContain("truncated");
+  });
+
+  it("a truncated body over application/json is a 400 too (middleware gate)", async () => {
+    const { res } = await minted('{"name":"truncated-json","expiresInDays"', "application/json");
     expect(res.status).toBe(400);
   });
 
