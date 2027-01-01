@@ -73,3 +73,8 @@ next-env.d.ts
 # Test-run fixtures (created with random suffixes by csr/ssr tests)
 .aws-ssr-fixture-*
 origin-ca-csr-*/
+
+# Internal working notes — kept local, never published (from fork main)
+/docs/*.md
+/openship-*-brief.md
+/openship-tls-fork4-*.md
