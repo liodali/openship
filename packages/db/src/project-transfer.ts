@@ -2,7 +2,7 @@ import { getTableColumns, inArray, sql } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import { AppError, normalizeTrackedDomain, type ExportSelection, type TransferProject } from "@repo/core";
 import { db, getDriver, type DatabaseTransaction } from "./client";
-import { DUMP_FORMAT_VERSION, topoOrderedTables, type DatabaseDump } from "./dump";
+import { DUMP_FORMAT_VERSION, encodeBinaryColumns, topoOrderedTables, type DatabaseDump } from "./dump";
 
 type Row = Record<string, unknown>;
 export type TransferRowReader = (
@@ -265,7 +265,13 @@ export async function selectProjectTransfer(
     const seen = collected.get(table) ?? new Set();
     collected.set(table, seen);
     const target = (tables[table] ??= []);
-    for (const row of rows) {
+    // Binary columns (Pulumi checkpoint bytes) must cross the JSON wire as
+    // base64 — the same codec dumpSubgraph applies; the restore side decodes
+    // them back to bytes. Without this, JSON.stringify explodes a
+    // Uint8Array into an index-object and the destination's insert fails
+    // with "Invalid input for bytea type".
+    const encoded = encodeBinaryColumns(table, rows);
+    for (const row of encoded) {
       // All portability tables have an id; never collapse malformed rows into one.
       if (row.id === undefined || seen.has(row.id)) continue;
       seen.add(row.id);

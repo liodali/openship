@@ -1390,7 +1390,8 @@ const BYTEA_COLUMNS: ReadonlyArray<{ table: string; column: string }> = [
   { table: "pulumi_state_objects", column: "data" },
 ];
 
-function encodeBinaryColumns(
+/** Exported: the project-transfer export path encodes binary columns too. */
+export function encodeBinaryColumns(
   table: string,
   rows: Array<Record<string, unknown>>,
 ): Array<Record<string, unknown>> {
