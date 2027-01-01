@@ -87,11 +87,14 @@ export interface CompletedUpload {
 
 /**
  * Assemble the upload from the client's part list (must be ascending and fully
- * uploaded — S3's CompleteMultipartUpload contract), persist nothing here, and
- * hand the bytes to the caller for the ordinary object pipeline.
+ * uploaded — S3's CompleteMultipartUpload contract) WITHOUT releasing anything:
+ * persistence happens after assembly, and if that write fails the AWS SDK
+ * retries the very same Complete request — which must still find the parts.
+ * Only `finalizeUpload` (called once the object is durably stored) releases
+ * the upload.
  *
  * Returns null when the upload is unknown or not this project's (NoSuchUpload);
- * throws nothing — malformed part lists are the caller's 400.
+ * a malformed part list also yields null (the caller's 400/404 surface).
  */
 export function completeUpload(
   projectId: string,
@@ -116,13 +119,24 @@ export function completeUpload(
     data.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  uploads.delete(uploadId);
   return {
     data,
     // AWS-style: a multipart object's ETag carries the part count as a suffix.
     etag: `${createHash("sha256").update(data).digest("hex")}-${orderedPartNumbers.length}`,
     partCount: orderedPartNumbers.length,
   };
+}
+
+/**
+ * Release the upload after its bytes are durably stored. Re-running Complete
+ * before this point is safe (assembly is pure; the object write is an
+ * idempotent upsert), and after it the upload is gone exactly like S3's.
+ */
+export function finalizeUpload(projectId: string, uploadId: string): boolean {
+  const upload = uploads.get(uploadId);
+  if (!upload || upload.projectId !== projectId) return false;
+  uploads.delete(uploadId);
+  return true;
 }
 
 /** Drop an upload's parts. false when the upload is unknown or not this project's. */

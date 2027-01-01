@@ -547,6 +547,26 @@ export async function planProjectImport(
           row[ref.column] = maps.get(ref.parent)?.get(String(row[ref.column])) ?? row[ref.column];
       }
       row.id = maps.get(name)?.get(String(source.id)) ?? source.id;
+      if (name === "pulumi_state_objects") {
+        // Pulumi addresses state as s3://openship/<projectId>/…, so the key's
+        // LEADING segment is the id of the project that minted it. When this
+        // import remaps the project to a new destination id, remap the key's
+        // prefix too — otherwise the destination credentials (minted for the
+        // new id) can never reach state stored under the source prefix, and
+        // every checkpoint, history blob and lock becomes unreachable. The
+        // checkpoint contents themselves stay untouched.
+        const destinationProjectId = String(row.projectId ?? "");
+        const sourceProjectId = String(source.projectId ?? "");
+        if (
+          destinationProjectId &&
+          sourceProjectId &&
+          sourceProjectId !== destinationProjectId &&
+          typeof row.key === "string" &&
+          row.key.startsWith(`${sourceProjectId}/`)
+        ) {
+          row.key = destinationProjectId + row.key.slice(sourceProjectId.length);
+        }
+      }
       if (name === "servers") {
         row.isLocal = false;
         row.sshKeyPath = null;

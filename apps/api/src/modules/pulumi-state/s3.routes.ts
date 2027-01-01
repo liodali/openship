@@ -28,6 +28,7 @@ import { accessKeyIdOf, masterSecret, masterSecretConfigured, verifySigV4 } from
 import {
   abortUpload,
   completeUpload,
+  finalizeUpload,
   initiateUpload,
   listParts,
   putPart,
@@ -306,7 +307,12 @@ async function completeMultipart(
     // Unknown upload, wrong project, unknown part, or a non-ascending list.
     return xmlError(c, "NoSuchUpload", "The upload does not exist, or the part list is invalid", 404);
   }
+  // Assemble → persist → release, in that order: if the object write fails,
+  // the parts are still held, so the SDK's Complete retry re-assembles the
+  // same bytes and retries the write (an upsert) instead of dead-ending on
+  // NoSuchUpload.
   const stored = await repos.pulumiState.putObject(projectId, key, completed.data);
+  finalizeUpload(projectId, uploadId);
   return new Response(
     `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Location>${escapeXml(new URL(c.req.url).origin)}/api/s3/${escapeXml(bucket)}/${escapeXml(key)}</Location><Bucket>${escapeXml(bucket)}</Bucket><Key>${escapeXml(key)}</Key><ETag>&quot;${stored.etag}-${completed.partCount}&quot;</ETag></CompleteMultipartUploadResult>`,
     { status: 200, headers: { "Content-Type": "application/xml" } },

@@ -107,6 +107,7 @@ credentialEndpoints.delete("/projects/:id/pulumi-state-credentials/:credentialId
 
 import { pulumiS3Routes } from "../../../src/modules/pulumi-state/s3.routes";
 import { masterSecret } from "../../../src/modules/pulumi-state/sigv4";
+import { repos } from "@repo/db";
 
 const PROJECT = "proj_test";
 const MASTER = "test-master-secret";
@@ -457,6 +458,54 @@ describe("Pulumi S3 state backend", () => {
     );
     expect(complete.status).toBe(404);
     expect(await complete.text()).toContain("NoSuchUpload");
+  });
+
+  it("a transient database failure on Complete is retriable — parts survive until the write commits", async () => {
+    const cred = await issue("multipart-retry");
+    const keyPath = "/openship/.pulumi/stacks/acme/retry/state.json";
+
+    // Import a large checkpoint through the multipart path.
+    const init = await request("POST", `${keyPath}?uploads`, "", cred.secretAccessKey);
+    const uploadId = (await init.text()).match(/<UploadId>([^<]+)<\/UploadId>/)?.[1]!;
+    const part1 = "R".repeat(64);
+    const part2 = "S".repeat(32);
+    await request("PUT", `${keyPath}?partNumber=1&uploadId=${uploadId}`, part1, cred.secretAccessKey);
+    await request("PUT", `${keyPath}?partNumber=2&uploadId=${uploadId}`, part2, cred.secretAccessKey);
+
+    // Make the FIRST persistence attempt fail (simulated transient database
+    // failure). The standard AWS SDK retries the Complete request; the parts
+    // must still be held for that retry to assemble the same bytes.
+    const realPut = repos.pulumiState.putObject.bind(repos.pulumiState);
+    let failures = 1;
+    (repos.pulumiState as { putObject: unknown }).putObject = async (
+      p: string,
+      k: string,
+      d: Uint8Array,
+    ) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("simulated transient database failure");
+      }
+      return realPut(p, k, d);
+    };
+
+    const completeBody =
+      "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part><Part><PartNumber>2</PartNumber></Part></CompleteMultipartUpload>";
+    const first = await request("POST", `${keyPath}?uploadId=${uploadId}`, completeBody, cred.secretAccessKey);
+    expect(first.status).toBe(500);
+
+    // The retry (same Complete request, exactly what the SDK does).
+    const retry = await request("POST", `${keyPath}?uploadId=${uploadId}`, completeBody, cred.secretAccessKey);
+    expect(retry.status).toBe(200);
+    expect(await retry.text()).toContain("<CompleteMultipartUploadResult");
+
+    // The assembled bytes are exact, and the upload is released after success.
+    const get = await request("GET", keyPath, "", cred.secretAccessKey);
+    const assembled = await get.text();
+    expect(assembled).toBe(part1 + part2);
+    const again = await request("POST", `${keyPath}?uploadId=${uploadId}`, completeBody, cred.secretAccessKey);
+    expect(again.status).toBe(404);
+    (repos.pulumiState as { putObject: unknown }).putObject = realPut;
   });
 
   it("scopes multipart uploads to the signing project", async () => {
