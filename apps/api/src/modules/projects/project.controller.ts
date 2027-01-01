@@ -16,7 +16,9 @@ import { streamSSE } from "../../lib/sse";
 import { param } from "../../lib/controller-helpers";
 import { getRequestContext } from "../../lib/request-context";
 import { AppError, safeErrorMessage } from "@repo/core";
-import type { TEnsureProjectBody } from "@repo/contracts";
+import { Value } from "@sinclair/typebox/value";
+import type { TEnsureProjectBody, TCreatePulumiStateCredentialBody } from "@repo/contracts";
+import { CreatePulumiStateCredentialBody } from "@repo/contracts";
 import { parseProjectDeleteOptions } from "./project-delete-options";
 import { repos, isActiveCredential } from "@repo/db";
 import { publicOriginFor } from "../../lib/mcp-resource";
@@ -907,17 +909,28 @@ export async function createPulumiStateCredential(c: Context) {
     return c.json({ error: "State backend unavailable: no master secret configured" }, 503);
   }
 
-  // The route validates this against CreatePulumiStateCredentialBody — an
-  // invalid expiry never reaches here, so it can never silently become
-  // "does not expire".
-  const body = (await c.req.json().catch(() => ({}))) as {
-    name?: string;
-    expiresInDays?: number;
-  };
-  const name = (body.name ?? "").trim() || `pulumi-ci-${globalThis.crypto.randomUUID().slice(0, 8)}`;
+  // The secure router's TypeBox gate (`body:` on the route spec) only runs for
+  // Content-Type: application/json — every other content type skips it, which
+  // used to be a bypass ({"expiresInDays":"7"} minted a non-expiring
+  // credential, 10000 sailed past the 365-day maximum). So the schema is
+  // enforced HERE on the body this request actually carried, whatever its
+  // content type: an invalid body is a 400 and can never silently degrade.
+  const raw = await c.req.text().catch(() => "");
+  let body: unknown = {};
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    body = {};
+  }
+  if (!Value.Check(CreatePulumiStateCredentialBody, body)) {
+    return c.json({ error: "Invalid request body" }, 400);
+  }
+  const credentialBody = body as TCreatePulumiStateCredentialBody;
+  const name =
+    (credentialBody.name ?? "").trim() || `pulumi-ci-${globalThis.crypto.randomUUID().slice(0, 8)}`;
   const expiresAt =
-    typeof body.expiresInDays === "number"
-      ? new Date(Date.now() + body.expiresInDays * 24 * 60 * 60 * 1000)
+    credentialBody.expiresInDays !== undefined
+      ? new Date(Date.now() + credentialBody.expiresInDays * 24 * 60 * 60 * 1000)
       : null;
 
   // A random, single-use-displayed secret. Hash identifies it; the instance

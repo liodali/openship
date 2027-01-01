@@ -142,8 +142,13 @@ test("upgrade from current main / PR #68 candidate: OpenTofu and discovery data 
     expect(await tableExists(client, "discovery_settings")).toBe(true);
     expect(await tableExists(client, "pulumi_state_objects")).toBe(false);
 
-    seedRow(client, "tofu_state");
-    seedRow(client, "discovery_settings");
+    // Seed the pre-existing rows and PROVE they landed before the upgrade —
+    // unawaited inserts here would let rows arrive after the migration and
+    // make the preservation assertion below misleading.
+    await seedRow(client, "tofu_state");
+    await seedRow(client, "discovery_settings");
+    expect(await rowCount(client, "tofu_state"), "seed row missing before the upgrade").toBeGreaterThan(0);
+    expect(await rowCount(client, "discovery_settings"), "seed row missing before the upgrade").toBeGreaterThan(0);
 
     // The upgrade: only the two appended Pulumi migrations are ahead of the
     // cursor — both apply (they sit AFTER the deployed timestamp by design).
