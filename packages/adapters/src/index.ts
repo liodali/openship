@@ -221,6 +221,7 @@ export {
 } from "./infra/vercel-routing";
 export { compileRoutingToOblien, type OblienRoutingContext } from "./runtime/oblien-routing";
 export { CloudInfraProvider } from "./infra/cloud";
+export { CloudPageOwnershipError, createCloudPagePublisher } from "./infra/cloud-page";
 export { NoopInfraProvider } from "./infra/noop";
 export {
   ACME_HTTP01_PORT,
@@ -423,7 +424,10 @@ export type { Privileged, RootChecked } from "./system/privilege";
 export { privilegedExecutor, rootChecked, rootOrDegrade } from "./system/privilege";
 export { systemCatalog, MIN_DOCKER_VERSION } from "./system/catalog";
 export { SERVER_STATS_COMMAND, readServerStats, type ServerStats } from "./system/server-stats";
-export { dockerProjectStorage, type DockerStorageSnapshot } from "./runtime/docker-storage";
+export {
+  SERVER_USAGE_DETAIL_COMMAND, readServerUsageDetail, type ServerUsageDetail,
+} from "./system/server-usage-detail";
+export { dockerProjectStorage, dockerStorageTotals, type DockerStorageSnapshot } from "./runtime/docker-storage";
 export { deleteCloudWorkspace } from "./runtime/cloud/workspace-delete";
 // Native-module versioning + migration framework (verify → reconcile).
 export {
@@ -609,9 +613,11 @@ export {
 
 // ─── Oblien SDK (re-export for single source of truth) ───────────────────────
 export { withOblienThrottleRetry } from "./oblien-throttle";
+export { Billing as OblienBilling, Runtime as OblienRuntime, type RequestOptions as OblienRequestOptions } from "oblien";
 export { Oblien, OblienError, cloudWorkspaceCreationFailure } from "./oblien";
 export { oblienApiBaseUrl, oblienApiUrl, toOblienVmLimits, toOblienVmCapacity, toOblienVmPolicy, toOblienVmOffer, cloudBillingContract } from "./oblien-contract";
 export type {
+  FirewallReadState,
   NamespaceResourceLimits,
   NamespaceUsageUnits,
   NamespaceUsageUnitBucket,
@@ -664,6 +670,7 @@ export {
 } from "./actions/worker";
 
 export {
+  assertLinuxDockerPlatform,
   ensureDockerEmulation,
   probeDockerExecutionPlatforms,
   DOCKER_BINFMT_IMAGE,

@@ -886,7 +886,14 @@ const TABLES: ReadonlyArray<TableSpec> = [
     scopes: [{ in: "instance", via: "all-rows" }],
     hasOrganizationId: false,
   },
-  // Project-scoped, unlike the two above (which are keyed by server + domain). So it
+  // Whole-host samples: keyed by server, so they travel with the instance only.
+  {
+    sqlName: "server_usage",
+    table: schema.serverUsage,
+    scopes: [{ in: "instance", via: "all-rows" }],
+    hasOrganizationId: false,
+  },
+  // Project-scoped, unlike the three above (which are keyed by server). So it
   // carries a project scope as well as the instance one, and a project transfer takes
   // its usage history along instead of silently resetting the charts on the receiver.
   {
@@ -982,6 +989,7 @@ const TABLES: ReadonlyArray<TableSpec> = [
  * whole-instance export that claims to carry "every migration-managed table".
  */
 export const EXCLUDED_TABLES: Record<string, string> = {
+  application_failure_reminder: "Short-lived alert timers belong to the monitoring instance that queued the alerts.",
   assistant_agent: "Private host profiles and saved execution authority must be reauthorized on the destination.",
   assistant_authorization: "Single-use OAuth consent and native authentication state cannot travel.",
   assistant_connection: "Private host and OAuth-client bindings must be reauthorized on the destination.",
@@ -1120,6 +1128,7 @@ const CATALOGUED = new Set(TABLES.map((t) => t.sqlName));
  * another row in the same multi-row INSERT is already fine.
  */
 function catalogedFkParents(spec: TableSpec): Set<string> {
+  if (!spec.table) console.error("[debug] spec without table:", spec.sqlName, JSON.stringify(spec.scopes));
   const out = new Set<string>();
   for (const fk of getTableConfig(spec.table).foreignKeys) {
     const parent = getTableConfig(fk.reference().foreignTable).name;

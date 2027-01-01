@@ -9,11 +9,11 @@ import { cloudFrom, getCloudPricing } from "@/lib/pricing";
 
 const STACKS = [
   { name: "Next.js", icon: "/app-logos/nextdotjs.svg" },
-  { name: "Node", icon: "/app-logos/nodejs.svg" },
+  { name: "Node.js", icon: "/app-logos/nodejs.svg" },
+  { name: "Docker", icon: "/app-logos/docker.svg" },
   { name: "Python", icon: "/app-logos/python.svg" },
   { name: "Go", icon: "/app-logos/go.svg" },
   { name: "Rust", icon: "/app-logos/rust.svg" },
-  { name: "Docker", icon: "/app-logos/docker.svg" },
   { name: "Postgres", icon: "/app-logos/postgresql.svg" },
   { name: "Redis", icon: "/app-logos/redis.png" },
   { name: "Ruby on Rails", icon: "/app-logos/rubyonrails.svg" },
@@ -67,12 +67,10 @@ export async function Hero() {
           </span>
         </h1>
 
-        <p className="hero-description mx-auto mt-6 max-w-[520px] text-[16px] leading-[1.65] th-text-body">
-          {copy("Run apps and databases on OpenShip Cloud or your own servers.")}{" "}
-          <Link className="hero-providers" href="/cloud-providers">
-            {copy("Connect AWS, Cloudflare, Azure or Google Cloud.")}&nbsp;
-            <Icon name="chevron-right" size={14} aria-hidden="true" />
-          </Link>
+        <p className="hero-description mx-auto mt-6 max-w-[600px] text-[16px] leading-[1.65] th-text-body">
+          {copy(
+            "Deploy Next.js apps, Node.js services and Docker containers from one dashboard. Use your own servers or connect AWS, Google Cloud, Azure or Cloudflare.",
+          )}
         </p>
 
         <div className="hero-actions animate-fade-in-up animate-delay-300">

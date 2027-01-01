@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import { env } from "@repo/platform/engine/config/env";
 
-vi.mock("@repo/platform/engine/config/env", async () => ({
-  env: { BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET ?? (await import("@repo/db/encryption")).DEFAULT_ENCRYPTION_SECRET, CLOUD_MODE: false },
+vi.mock("@repo/platform/engine/config/env", () => ({
+  env: { BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET, CLOUD_MODE: false },
 }));
 vi.mock("../../src/lib/database-runtime-state", () => ({
   reconcileRuntimeStateAfterImport: vi.fn(),
@@ -364,6 +364,32 @@ beforeEach(async () => {
 });
 
 describe("project control-plane export and import", () => {
+  it("warns about encrypted backups only when the export includes their history", async () => {
+    await source();
+    const recovery = /BETTER_AUTH_SECRET/;
+    const plain = await previewInstanceExport(selection);
+    expect(plain.manifest!.warnings.join(" ")).not.toMatch(recovery);
+
+    // An older encrypted run still needs its original key after the policy changes.
+    await db
+      .update(schema.backupRun)
+      .set({ manifestKey: "old/manifest.json.openship-enc" })
+      .where(eq(schema.backupRun.id, "backup_run"));
+    const preview = await previewInstanceExport(selection);
+    expect(preview.manifest!.warnings.join(" ")).toMatch(recovery);
+    const withoutHistory = await exportFile({ history: [] });
+    expect(withoutHistory.manifest!.warnings.join(" ")).not.toMatch(recovery);
+    const instance = await exportInstance({
+      selection: { scope: "instance", history: ["backups"] },
+    });
+    expect(instance.manifest!.warnings.join(" ")).toMatch(recovery);
+
+    const file = await exportFile();
+    await destination();
+    const imported = await previewInstanceImport({ file, context });
+    expect(imported.warnings.join(" ")).toMatch(recovery);
+  });
+
   it.each(["missing", "other-project", "other-organization"])(
     "rejects a %s active-deployment binding in both preview and apply before writing",
     async (kind) => {

@@ -78,6 +78,9 @@ function toConnectConfig(config: SshConfig): ConnectConfig {
   // Tailscale SSH is the one connection whose credential IS the tailnet
   // identity: it keeps ssh2's default, which offers "none".
   if (config.tailscaleSsh) return connect;
+  // No credentials to order: keep ssh2's default handler, which offers "none"
+  // first — required for credential-free transports and upstream behavior.
+  if (!config.password && !config.privateKey && !config.sshAgent) return connect;
   return { ...connect, authHandler: credentialFirstAuth(config) };
 }
 

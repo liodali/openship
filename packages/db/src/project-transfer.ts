@@ -175,6 +175,7 @@ export function createTransferReader(
       "deletedAt",
       "workspaceId",
       "localPath",
+      "manifestKey",
       "gitOwner",
       "gitRepo",
       "appTemplateId",

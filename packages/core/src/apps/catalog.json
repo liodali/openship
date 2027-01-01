@@ -244,7 +244,7 @@
         },
         {
           "name": "storage",
-          "image": "supabase/storage-api:v1.81.0",
+          "image": "supabase/storage-api:v1.98.7",
           "resources": {
             "cpuCores": 0.5,
             "memoryMb": 512,
@@ -319,7 +319,7 @@
         },
         {
           "name": "meta",
-          "image": "supabase/postgres-meta:v0.100.0",
+          "image": "supabase/postgres-meta:v0.100.1",
           "resources": {
             "cpuCores": 0.25,
             "memoryMb": 256,
@@ -341,7 +341,7 @@
         },
         {
           "name": "studio",
-          "image": "supabase/studio:2026.10.12-sha-3699278",
+          "image": "supabase/studio:2026.11.30-sha-2135b29",
           "resources": {
             "cpuCores": 0.5,
             "memoryMb": 1024,
@@ -5204,7 +5204,7 @@
         {
           "name": "authentik-worker",
           "restart": "unless-stopped",
-          "image": "ghcr.io/goauthentik/server:2026.8.3",
+          "image": "ghcr.io/goauthentik/server:2026.11.1",
           "environment": {
             "AUTHENTIK_POSTGRESQL__HOST": "authentik-db",
             "AUTHENTIK_POSTGRESQL__NAME": "authentik",
@@ -5247,7 +5247,7 @@
         {
           "name": "authentik",
           "restart": "unless-stopped",
-          "image": "ghcr.io/goauthentik/server:2026.8.3",
+          "image": "ghcr.io/goauthentik/server:2026.11.1",
           "environment": {
             "AUTHENTIK_POSTGRESQL__HOST": "authentik-db",
             "AUTHENTIK_POSTGRESQL__NAME": "authentik",

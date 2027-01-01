@@ -1,4 +1,5 @@
 import type { ShareCard } from "./og-image";
+import { CLOUD_DESCRIPTION } from "./product";
 
 // Badge URLs can carry repository or catalog parameters. Both share this static cover.
 export const deployCard = {
@@ -17,6 +18,12 @@ export const referralCard = {
 } satisfies ShareCard;
 
 export const sectionCards = {
+  agents: {
+    title: "AI agents for your cloud.",
+    subtitle: "Deploy, debug and automate",
+    art: { feature: "ai-mcp" },
+    layout: "reverse",
+  },
   deployments: {
     title: "Deploy your full stack.",
     subtitle: "Managed Docker hosting on OpenShip Cloud.",
@@ -45,7 +52,7 @@ export const sectionCards = {
   },
   "cloud-providers": {
     title: "Deploy to your cloud.",
-    subtitle: "AWS, Google Cloud, Azure, Cloudflare and Oblien in one dashboard.",
+    subtitle: CLOUD_DESCRIPTION,
     art: { object: "cloud-accounts" },
     layout: "reverse",
   },
@@ -109,8 +116,8 @@ export const sectionCards = {
   terms: { title: "Terms of service.", art: { object: "terms" } },
   blog: {
     title: "The OpenShip blog.",
-    subtitle: "Cloud hosting, Docker, databases and migration guides.",
-    art: { screenshot: "/screenshots/blog/cloud-bandwidth-costs.png" },
+    subtitle: "Guides to cloud hosting, deployment, security and migrations.",
+    art: { screenshot: "/screenshots/blog/openship-deployment-security.png" },
     layout: "reverse",
   },
   changelog: {
@@ -134,7 +141,8 @@ export function shareImageFor(path: string) {
     return { url: "/og/deploy.png", width: 1200, height: 630, alt: "Deploy with OpenShip" };
   }
   const card = sectionCard(key);
-  if (!card && !/^(apps|features|blog|changelog)\/[\w-]+(?:\/[\w-]+)*$/.test(key)) return;
+  if (!card && !/^(apps|features|blog|changelog|cloud-providers)\/[\w-]+(?:\/[\w-]+)*$/.test(key))
+    return;
   return {
     url: `/share/${key}`,
     width: 1200,

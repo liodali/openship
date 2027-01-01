@@ -76,6 +76,7 @@ export {
   notificationSubscription,
   notificationDefault,
   notificationDelivery,
+  applicationFailureReminder,
 } from "./notification";
 export {
   billingCustomer,
@@ -138,5 +139,6 @@ export * from "./tofu-state";
 export * from "./oauth-provider";
 
 export { managedMailService, managedMailAccount, managedMailPack, managedMailSender, managedMailSubmission, managedMailHost, mailTenantAccess } from "./managed-mail";
+export { serverUsage } from "./server-usage";
 export * from "./compute-destination";
 export * from "./provider-billing";

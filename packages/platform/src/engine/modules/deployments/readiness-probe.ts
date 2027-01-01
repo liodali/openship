@@ -28,7 +28,6 @@ import { safeErrorMessage } from "@repo/core";
 import { sshManager } from "../../lib/ssh-manager";
 import { waitForReadyFromExecutor } from "./forwarded-readiness";
 import { resolveReadinessTarget } from "./readiness-target";
-import { probeFromInsideContainer } from "./readiness-exec";
 import type { ResolvedReadinessGate } from "./readiness-gate";
 
 export interface ReadinessProbeVerdict {
@@ -63,30 +62,15 @@ export async function probeDeployedReadiness(args: {
   const { runtime, containerId, primaryPort, probe, targetExecutor, log } = args;
   const subject = args.subject ?? "the app";
 
-  const { host, port, dialable } = await resolveReadinessTarget({
+  const address = await resolveReadinessTarget({
     runtime,
     containerId,
     primaryPort,
     probePort: probe.port,
+    requireContainerAddress: probe.required,
   });
-
-  // No address the deployment host can dial (an unpublished container with no
-  // routable IP): dialing the fallback would probe NOTHING and — on a
-  // fail-gate — destroy a healthy deploy. The container's own loopback is the
-  // one address that always exists; ask the workload from inside itself.
-  if (dialable === false) {
-    return probeFromInsideContainer({
-      runtime,
-      containerId,
-      port,
-      path: probe.path,
-      timeoutMs: probe.timeoutMs,
-      intervalMs: probe.intervalMs,
-      log,
-      subject,
-    });
-  }
-
+  if (!address) return { failure: "Cannot verify the new container's address for the required health check." };
+  const { host, port } = address;
   // Name the address actually dialed. Reporting `primaryPort` here sent operators to look
   // at the app's own port (3000) when the probe had really been talking to the published
   // host port, so a wrong-port or unreachable-address failure read as "my app is broken".
@@ -113,51 +97,23 @@ export async function probeDeployedReadiness(args: {
   } catch (error) {
     observeCaughtError(error, "platform/engine/modules/deployments/readiness-probe");
     // Reaching the machine that should dial is itself a "couldn't ask", not a verdict on
-    // the workload — so it warns instead of failing the deploy. Before settling for the
-    // warning, ask the workload from inside its own container: its loopback exists even
-    // when the host has no route to it. A real inside verdict (green or dead) wins;
-    // only a second "couldn't run" leaves the warning in place.
-    const inside = await probeFromInsideContainer({
-      runtime,
-      containerId,
-      port,
-      path: probe.path,
-      timeoutMs: probe.timeoutMs,
-      intervalMs: probe.intervalMs,
-      log,
-      subject,
-    });
-    if (!inside.skipped) return inside;
+    // the workload — so it warns instead of failing the deploy.
     return {
       failure: null,
       skipped:
         `could not probe ${target} from the deployment host: ${safeErrorMessage(error)}. ` +
-        `Check the host-control channel. ${inside.skipped}`,
+        `Check the host-control channel.`,
     };
   }
 
   if (result.unverifiable) {
-    // Same rule as the channel-failure path: a "couldn't ask" from the host
-    // gets one more chance from inside the container before warning.
-    const inside = await probeFromInsideContainer({
-      runtime,
-      containerId,
-      port,
-      path: probe.path,
-      timeoutMs: probe.timeoutMs,
-      intervalMs: probe.intervalMs,
-      log,
-      subject,
-    });
-    if (!inside.skipped) return inside;
     return {
       failure: null,
       skipped:
         `${result.unverifiable}. ` +
         (result.via === "exec"
           ? "Check the deployment host's control connection and `curl` installation, then redeploy."
-          : "Check the deployment host's connection, then redeploy to have this checked.") +
-        ` ${inside.skipped}`,
+          : "Check the deployment host's connection, then redeploy to have this checked."),
     };
   }
 
@@ -168,41 +124,6 @@ export async function probeDeployedReadiness(args: {
       : "";
 
   if (!result.ready) {
-    // The address was real but never answered. Before calling the workload
-    // broken, ask it from inside its own namespaces: some runtimes cannot
-    // reach container IPs from the host even when the target is technically
-    // "routable", and an addressing artifact must not destroy a healthy
-    // deploy. A dead-inside workload gets its failure, now corroborated.
-    if (runtime.supports("inContainerExec") && runtime.inContainerExecutor) {
-      const inside = await probeFromInsideContainer({
-        runtime,
-        containerId,
-        port,
-        path: probe.path,
-        timeoutMs: probe.timeoutMs,
-        intervalMs: probe.intervalMs,
-        log,
-        subject,
-      });
-      if (!inside.skipped && inside.failure === null) {
-        log(
-          `Health check note: ${subject} answered inside the container but not at ${target} — ` +
-            `treated as healthy (the deployment host could not reach the workload's address).\n`,
-        );
-        return { failure: null };
-      }
-      if (inside.failure) {
-        return {
-          failure: `${subject} never answered at ${target} within ${seconds}s, and the ` +
-            `in-container probe agrees: ${inside.failure}`,
-        };
-      }
-      return {
-        failure:
-          `${subject} never answered at ${target} within ${seconds}s (or answered 500+). ` +
-          `An in-container double-check could not run: ${inside.skipped}`,
-      };
-    }
     return {
       failure:
         `${subject} never answered at ${target} within ${seconds}s` +

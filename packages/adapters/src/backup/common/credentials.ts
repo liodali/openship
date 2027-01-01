@@ -1,5 +1,5 @@
 /**
- * `enc1:` envelope decrypt — matches apps/api/src/lib/credential-encryption.ts.
+ * `enc1:` envelope decrypt — matches the engine's credential-encryption.ts.
  *
  * Lives in @repo/adapters so destination factories can decrypt their own
  * credentials at construction time without an inbound dep from apps/api.
@@ -10,34 +10,33 @@
  * Values without the prefix are returned verbatim.
  */
 
-import { createDecipheriv, createHash } from "node:crypto";
+import { requireEncryptionSecret } from "@repo/core";
+import { createDecipheriv, createHash, hkdfSync } from "node:crypto";
 
 const PREFIX = "enc1:" as const;
 const ALGORITHM = "aes-256-gcm" as const;
 const IV_LENGTH = 16;
 const AUTH_TAG_LENGTH = 16;
 
-// The AES key secret. The app injects its already-resolved BETTER_AUTH_SECRET
-// once at boot (setBackupCredentialSecret) so this low-level package derives the
-// SAME key the API's encryptor used — including the app's config default —
-// instead of independently reading process.env (which zod's `.default()` never
-// populates, causing encrypt/decrypt to disagree). process.env is only a
-// fallback for entrypoints that don't inject (e.g. isolated tests).
+// Standalone backup processes read the same secret directly from the environment.
 let injectedSecret: string | undefined;
 
 /** Inject the API-resolved BETTER_AUTH_SECRET. Call once at app boot. */
 export function setBackupCredentialSecret(secret: string | undefined): void {
-  injectedSecret = secret || undefined;
+  injectedSecret = secret;
+}
+
+function instanceSecret(): string {
+  return requireEncryptionSecret(injectedSecret ?? process.env.BETTER_AUTH_SECRET);
 }
 
 function deriveKey(): Buffer {
-  const secret = injectedSecret ?? process.env.BETTER_AUTH_SECRET;
-  if (!secret) {
-    throw new Error(
-      "BETTER_AUTH_SECRET is not set — cannot decrypt backup destination credentials.",
-    );
-  }
-  return createHash("sha256").update(secret).digest();
+  return createHash("sha256").update(instanceSecret()).digest();
+}
+
+/** Separate from the credential key, so a leaked backup key cannot open stored credentials. */
+export function backupEncryptionKey(): Buffer {
+  return Buffer.from(hkdfSync("sha256", instanceSecret(), "", "openship-backup", 32));
 }
 
 export function decryptCredential(stored: string | null | undefined): string | undefined {
