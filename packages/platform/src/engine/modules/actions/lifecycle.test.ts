@@ -4,6 +4,7 @@ const state = vi.hoisted(() => ({
   tick: vi.fn(),
   sync: vi.fn(),
   runners: vi.fn(),
+  probe: vi.fn(),
   unsettled: vi.fn(),
   pending: vi.fn(),
   sessions: vi.fn(),
@@ -34,9 +35,7 @@ vi.mock("./triggers", () => ({
   actionWebhookInbox: { tick: async () => {} },
 }));
 vi.mock("./storage", () => ({ actionStorageProtocol: () => ({ sweep: async () => {} }) }));
-vi.mock("./runner.service", () => ({
-  probeActionRunnerSweep: async () => ({ probed: 0, failed: 0 }),
-}));
+vi.mock("./runner.service", () => ({ probeActionRunnerSweep: state.probe }));
 // The pressure gauges keep process-lifetime unref'd timers; stub them so the
 // quiescence assertions below count only the controller's own timers.
 vi.mock("../../lib/event-loop-pressure", () => ({
@@ -50,6 +49,7 @@ beforeEach(async () => {
   vi.resetModules();
   vi.resetAllMocks();
   state.sessions.mockResolvedValue([]);
+  state.probe.mockResolvedValue({ probed: 0, failed: 0 });
   // Keep the cold module transform outside the fake-clock shutdown assertion.
   await import("./lifecycle");
   vi.useFakeTimers();
@@ -161,5 +161,68 @@ describe("Actions controller shutdown", () => {
     });
     state.sessions.mockResolvedValue([]);
     await expect(assertActionsTransferReady()).resolves.toBeUndefined();
+  });
+});
+
+describe("Runner heartbeat scheduling", () => {
+  it("schedules the sweep at start and holds the five-minute cadence", async () => {
+    const lifecycle = await import("./lifecycle");
+    lifecycle.startActionController();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    // The first pass probes immediately: checkedAt must be fresh from boot,
+    // not five minutes stale on an idle estate.
+    expect(state.probe).toHaveBeenCalledOnce();
+
+    // Four minutes of controller passes (~3s apart) stay inside one window.
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await vi.dynamicImportSettled();
+    expect(state.probe).toHaveBeenCalledOnce();
+
+    // Crossing the five-minute boundary fires exactly one more sweep — every
+    // intervening 3s pass finds the gate closed.
+    await vi.advanceTimersByTimeAsync(90_000);
+    await vi.dynamicImportSettled();
+    expect(state.probe).toHaveBeenCalledTimes(2);
+
+    // The cadence repeats: a full window later, exactly one more sweep.
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 30_000);
+    await vi.dynamicImportSettled();
+    expect(state.probe).toHaveBeenCalledTimes(3);
+  });
+
+  it("never overlaps sweeps and stops scheduling them on shutdown", async () => {
+    let release!: () => void;
+    state.probe.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const lifecycle = await import("./lifecycle");
+    lifecycle.startActionController();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    expect(state.probe).toHaveBeenCalledOnce();
+
+    // The first sweep is still out probing; ten minutes of controller ticks
+    // must never start a second, overlapping sweep.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await vi.dynamicImportSettled();
+    expect(state.probe).toHaveBeenCalledOnce();
+
+    // Shutdown waits for the in-flight sweep to finish...
+    let stopped = false;
+    const stopping = lifecycle.stopActionController().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    // ...then no timer survives, and no further sweep ever fires.
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(state.probe).toHaveBeenCalledOnce();
   });
 });
