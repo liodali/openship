@@ -88,3 +88,18 @@ export function wildcardProjectGrantRejected(g: {
   if (g.resourceType !== "project" || g.resourceId !== "*") return false;
   return !(g.permissions.length === 1 && g.permissions[0] === "create");
 }
+
+/**
+ * Body for minting a Pulumi state credential
+ * (POST /projects/:id/pulumi-state-credentials).
+ *
+ * Invalid expiry values must REJECT with 400, never silently degrade to a
+ * non-expiring credential — hence the schema-level validation instead of
+ * controller-side coercion.
+ */
+export const CreatePulumiStateCredentialBody = Type.Object({
+  name: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
+  /** Days from now; 1–365. Absent = the credential does not expire. */
+  expiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 365 })),
+});
+export type TCreatePulumiStateCredentialBody = Static<typeof CreatePulumiStateCredentialBody>;

@@ -37,6 +37,7 @@ export {
   type ActionJob,
   type ActionDelivery,
 } from "./repos/actions.repo";
+export { isActiveCredential } from "./repos/pulumi-state-credential.repo";
 export type { ActionDeploymentRequest } from "./repos/action-project.repo";
 export {
   createActionStorageRepo,

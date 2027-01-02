@@ -58,6 +58,11 @@ function foreignKeyFields(
 function sampleValue(column: { dataType: string; name: string }, tableName: string): unknown {
   if (tableName === "cluster_runtime" && column.name === "status") return "interrupted";
   if (tableName === "cluster_runtime" && column.name === "plan") return { ...clusterRuntimePlanFixture(), cleanup: { verifiedAt: "2026-09-21T12:00:00.000Z", clusterUid: "saved-cluster-uid" } };
+  // Pulumi state objects: opaque checkpoint bytes in a bytea column (a custom
+  // drizzle type). A plain string would fail the bytea insert.
+  if (tableName === "pulumi_state_objects" && column.name === "data") {
+    return new Uint8Array([3, 1, 4, 1, 5, 9, 2, 6]);
+  }
   switch (column.dataType) {
     case "string":
       return `${tableName}.${column.name}`;

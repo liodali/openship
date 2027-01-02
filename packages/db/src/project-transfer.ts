@@ -2,7 +2,7 @@ import { getTableColumns, inArray, sql } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import { AppError, normalizeTrackedDomain, type ExportSelection, type TransferProject } from "@repo/core";
 import { db, getDriver, type DatabaseTransaction } from "./client";
-import { DUMP_FORMAT_VERSION, topoOrderedTables, type DatabaseDump } from "./dump";
+import { DUMP_FORMAT_VERSION, encodeBinaryColumns, topoOrderedTables, type DatabaseDump } from "./dump";
 
 type Row = Record<string, unknown>;
 export type TransferRowReader = (
@@ -21,6 +21,7 @@ export const PROJECT_TRANSFER_TABLES = new Set([
   "service",
   "service_deployment",
   "tofu_state",
+  "pulumi_state_objects",
   "incoming_webhook",
   "route_rule",
   "route_protection",
@@ -68,6 +69,8 @@ export const PROJECT_TRANSFER_UNSUPPORTED_TABLES: Readonly<Record<string, string
 export const PROJECT_TRANSFER_RESET_TABLES: Readonly<Record<string, string>> = {
   project_security: "Security observations and automatic-refresh consent are reset on project import. Review advisories and opt in again on the destination.",
   security_refresh_attempt: "Security refresh attempts belong to the source controller and are not replayed by a project import.",
+  pulumi_state_credentials:
+    "Pulumi state credentials are sealed with the source instance's BETTER_AUTH_SECRET and can never decrypt on the destination. The project's state objects travel intact; issue fresh credentials on the destination (POST /projects/:id/pulumi-state-credentials).",
 };
 
 const specs = new Map(topoOrderedTables().map((spec) => [spec.sqlName, spec]));
@@ -262,7 +265,13 @@ export async function selectProjectTransfer(
     const seen = collected.get(table) ?? new Set();
     collected.set(table, seen);
     const target = (tables[table] ??= []);
-    for (const row of rows) {
+    // Binary columns (Pulumi checkpoint bytes) must cross the JSON wire as
+    // base64 — the same codec dumpSubgraph applies; the restore side decodes
+    // them back to bytes. Without this, JSON.stringify explodes a
+    // Uint8Array into an index-object and the destination's insert fails
+    // with "Invalid input for bytea type".
+    const encoded = encodeBinaryColumns(table, rows);
+    for (const row of encoded) {
       // All portability tables have an id; never collapse malformed rows into one.
       if (row.id === undefined || seen.has(row.id)) continue;
       seen.add(row.id);

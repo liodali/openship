@@ -63,6 +63,10 @@ const SCHEME_BY_KEY: Record<string, { table: AnyTable; scheme: SecretScheme }> =
   "backup_destination.sftpKeyPassphraseEnc": { table: schema.backupDestination, scheme: "enc1" },
   "dns_credential.apiTokenEnc": { table: schema.dnsCredential, scheme: "enc1" },
   "credential.secretsEnc": { table: schema.credential, scheme: "enc1" },
+  // Pulumi state credentials: the enc1-sealed SigV4 secret. Export decrypts and
+  // import re-encrypts under the destination key, so whole-instance restores
+  // keep the credentials working; project transfers drop them for reissuance.
+  "pulumi_state_credentials.encryptedSecret": { table: schema.pulumiStateCredential, scheme: "enc1" },
   "git_source.secretsEnc": { table: schema.gitSource, scheme: "enc1" },
   // Origin CA issuance intent: the enc1-sealed pending private key (see
   // dump.ts ENCRYPTED_COLUMNS). Export decrypts and import re-encrypts under

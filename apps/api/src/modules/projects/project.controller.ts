@@ -16,8 +16,14 @@ import { streamSSE } from "../../lib/sse";
 import { param } from "../../lib/controller-helpers";
 import { getRequestContext } from "../../lib/request-context";
 import { AppError, safeErrorMessage } from "@repo/core";
-import type { TEnsureProjectBody } from "@repo/contracts";
+import { Value } from "@sinclair/typebox/value";
+import type { TEnsureProjectBody, TCreatePulumiStateCredentialBody } from "@repo/contracts";
+import { CreatePulumiStateCredentialBody } from "@repo/contracts";
 import { parseProjectDeleteOptions } from "./project-delete-options";
+import { repos, isActiveCredential } from "@repo/db";
+import { publicOriginFor } from "../../lib/mcp-resource";
+import { createEncryption } from "@repo/db/encryption";
+import { credentialHash, masterSecret, masterSecretConfigured } from "../pulumi-state/sigv4";
 
 function logEnsureProjectError(userId: string, body: TEnsureProjectBody, err: unknown) {
   errorDiagnostics.error("api/modules/projects/project.controller", "[PROJECT] Failed to ensure project", {
@@ -864,4 +870,113 @@ export async function connectDomain(c: Context) {
   );
   applyOperationContext(c, result.context);
   return c.json(result.data);
+}
+
+// ─── Pulumi state credentials (docs/pulumi-integration-plan.md §10) ─────────
+// The S3 SigV4 secrets for ONE project's state backend. Revocable and
+// expirable: the wire layer verifies only against ACTIVE credentials, so
+// revocation (or expiry) makes the next request fail closed.
+
+const STATE_BUCKET = "openship";
+
+function pulumiStateCipher() {
+  // Fail closed callers must check masterSecretConfigured() first.
+  return createEncryption(masterSecret());
+}
+
+export async function listPulumiStateCredentials(c: Context) {
+  const id = param(c, "id");
+  const rows = await repos.pulumiStateCredential.listAll(id);
+  return c.json({
+    data: rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      active: isActiveCredential(row),
+      expiresAt: row.expiresAt,
+      revokedAt: row.revokedAt,
+      createdAt: row.createdAt,
+    })),
+  });
+}
+
+export async function createPulumiStateCredential(c: Context) {
+  const id = param(c, "id");
+  const project = await repos.project.findById(id);
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (!masterSecretConfigured()) {
+    // Fail closed: without the master secret nothing can be encrypted, and an
+    // empty-secret credential would be a silent full-access hole.
+    return c.json({ error: "State backend unavailable: no master secret configured" }, 503);
+  }
+
+  // The secure router's TypeBox gate (`body:` on the route spec) only runs for
+  // Content-Type: application/json — every other content type skips it, which
+  // used to be a bypass ({"expiresInDays":"7"} minted a non-expiring
+  // credential, 10000 sailed past the 365-day maximum). So the schema is
+  // enforced HERE on the body this request actually carried, whatever its
+  // content type. A truly empty body is the schema's "no options" case; a
+  // malformed (e.g. truncated) body must never pass as that — it is a 400.
+  const raw = await c.req.text().catch(() => "");
+  let body: unknown = {};
+  if (raw.trim()) {
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return c.json({ error: "Invalid request body" }, 400);
+    }
+  }
+  if (!Value.Check(CreatePulumiStateCredentialBody, body)) {
+    return c.json({ error: "Invalid request body" }, 400);
+  }
+  const credentialBody = body as TCreatePulumiStateCredentialBody;
+  const name =
+    (credentialBody.name ?? "").trim() || `pulumi-ci-${globalThis.crypto.randomUUID().slice(0, 8)}`;
+  const expiresAt =
+    credentialBody.expiresInDays !== undefined
+      ? new Date(Date.now() + credentialBody.expiresInDays * 24 * 60 * 60 * 1000)
+      : null;
+
+  // A random, single-use-displayed secret. Hash identifies it; the instance
+  // cipher stores the SigV4-verifiable copy.
+  const rawSecret = `opsh_state_${globalThis.crypto.randomUUID().replace(/-/g, "")}${globalThis.crypto.randomUUID().replace(/-/g, "")}`;
+  const cipher = pulumiStateCipher();
+
+  let row;
+  try {
+    row = await repos.pulumiStateCredential.create({
+      projectId: id,
+      name,
+      secretHash: credentialHash(rawSecret),
+      encryptedSecret: cipher.encrypt(rawSecret),
+      expiresAt,
+    });
+  } catch {
+    return c.json({ error: `A credential named ${JSON.stringify(name)} already exists for this project` }, 409);
+  }
+
+  const origin = publicOriginFor(c.req.raw);
+  const endpoint = `${origin}/api/s3`;
+  return c.json(
+    {
+      data: {
+        id: row.id,
+        name: row.name,
+        accessKeyId: id,
+        // Shown exactly once — the stored copies are hash + cipher.
+        secretAccessKey: rawSecret,
+        endpoint,
+        loginUrl: `s3://${STATE_BUCKET}/${id}?endpoint=${encodeURIComponent(endpoint)}&s3ForcePathStyle=true&region=us-east-1`,
+        expiresAt: row.expiresAt,
+      },
+    },
+    201,
+  );
+}
+
+export async function revokePulumiStateCredential(c: Context) {
+  const id = param(c, "id");
+  const credentialId = param(c, "credentialId");
+  const revoked = await repos.pulumiStateCredential.revoke(id, credentialId);
+  if (!revoked) return c.json({ error: "Credential not found (or already revoked)" }, 404);
+  return c.json({ data: { revoked: true } });
 }

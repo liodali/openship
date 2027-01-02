@@ -657,6 +657,34 @@ const TABLES: ReadonlyArray<TableSpec> = [
     ],
     hasOrganizationId: false,
   },
+  // Pulumi remote state — the S3-wire object store (checkpoints, history
+  // blobs, lock files; opaque bytes keyed by project + object key). Opaque to
+  // the dump machinery: data travels verbatim like tofu_state's document.
+  {
+    sqlName: "pulumi_state_objects",
+    table: schema.pulumiStateObject,
+    scopes: [
+      { in: "instance", via: "all-rows" },
+      { in: "organization", via: "fk", column: "projectId" },
+      { in: "project", via: "fk", column: "projectId" },
+    ],
+    hasOrganizationId: false,
+  },
+  // Issued Pulumi state credentials. Carried on whole-instance exports (same
+  // instance secret → still decryptable after restore); the encryptedSecret
+  // column is registered in ENCRYPTED_COLUMNS, so a cross-instance restore
+  // strips it and the credential fails closed until reissued. Project
+  // transfers never carry credentials at all (see PROJECT_TRANSFER_RESET_TABLES).
+  {
+    sqlName: "pulumi_state_credentials",
+    table: schema.pulumiStateCredential,
+    scopes: [
+      { in: "instance", via: "all-rows" },
+      { in: "organization", via: "fk", column: "projectId" },
+      { in: "project", via: "fk", column: "projectId" },
+    ],
+    hasOrganizationId: false,
+  },
   {
     sqlName: "service_deployment",
     table: schema.serviceDeployment,
@@ -1227,6 +1255,12 @@ export interface EncryptedColumnSpec {
  * per-install), so it MUST be redacted on any cross-host move.
  */
 export const ENCRYPTED_COLUMNS: ReadonlyArray<EncryptedColumnSpec> = [
+  // Pulumi state credentials: the SigV4 secret under the instance cipher
+  // (enc1 envelope, BETTER_AUTH_SECRET-derived key — the same envelope as
+  // credential.secretsEnc). Undecryptable on another instance: the restore-side
+  // null pass strips it and the credential fails closed until reissued; a
+  // same-instance restore keeps working credentials.
+  { table: "pulumi_state_credentials", column: "encryptedSecret" },
   { table: "action_oidc_key", column: "privateKeyEnc" },
   { table: "action_credit_purchase", column: "checkoutUrlEnc" },
   { table: "action_workflow", column: "secrets" },
@@ -1346,6 +1380,51 @@ function columnMetaFor(sqlName: string): Record<string, { notNull: boolean; hasD
 
 // ─── dumpSubgraph ────────────────────────────────────────────────────────────
 
+/**
+ * Columns holding raw bytes (drizzle custom `bytea` types). A dump crossed as
+ * JSON cannot carry a Uint8Array, so dumpSubgraph encodes these columns as
+ * base64 strings and restoreSubgraphInTransaction decodes them back to bytes
+ * before insert — same-instance restores round-trip byte-exact.
+ */
+const BYTEA_COLUMNS: ReadonlyArray<{ table: string; column: string }> = [
+  { table: "pulumi_state_objects", column: "data" },
+];
+
+/** Exported: the project-transfer export path encodes binary columns too. */
+export function encodeBinaryColumns(
+  table: string,
+  rows: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const columns = BYTEA_COLUMNS.filter((c) => c.table === table);
+  if (columns.length === 0) return rows;
+  return rows.map((row) => {
+    let touched = false;
+    const next = { ...row };
+    for (const { column } of columns) {
+      const value = next[column];
+      if (value instanceof Uint8Array) {
+        next[column] = Buffer.from(value).toString("base64");
+        touched = true;
+      }
+    }
+    return touched ? next : row;
+  });
+}
+
+function decodeBinaryColumns(table: string, row: Record<string, unknown>): Record<string, unknown> {
+  const columns = BYTEA_COLUMNS.filter((c) => c.table === table);
+  if (columns.length === 0) return row;
+  const next = { ...row };
+  for (const { column } of columns) {
+    const value = next[column];
+    if (typeof value === "string") {
+      // In-process restores hold real bytes and skip this branch.
+      next[column] = new Uint8Array(Buffer.from(value, "base64"));
+    }
+  }
+  return next;
+}
+
 export async function dumpSubgraph(
   scope: SubgraphScope,
   opts: DumpOptions = {},
@@ -1424,7 +1503,7 @@ export async function dumpSubgraph(
       rows = [];
     }
 
-    tables[spec.sqlName] = rows;
+    tables[spec.sqlName] = encodeBinaryColumns(spec.sqlName, rows);
 
     // Collect ids for FK-resolved children. Order of TABLES guarantees
     // parents come first.
@@ -1951,7 +2030,7 @@ export async function restoreSubgraphInTransaction(
     // edits (secretPaths), so a top-level copy is enough here.
     const droppedCols = new Set<string>();
     const prepared = rows.map((r) => {
-      const { row: next, dropped } = filterRowToKnownColumns(r, knownCols);
+      const { row: next, dropped } = filterRowToKnownColumns(decodeBinaryColumns(spec.sqlName, r), knownCols);
       for (const d of dropped) droppedCols.add(d);
       // Archives from before iconUrl used a discovered favicon. Honor an explicit
       // iconUrl (including a cleared null) when the archive already has the field.

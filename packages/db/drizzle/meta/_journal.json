@@ -1989,6 +1989,20 @@
       "when": 1798647474188,
       "tag": "0284_upgrade_upstream_v2_1_5",
       "breakpoints": true
+    },
+    {
+      "idx": 284,
+      "version": "7",
+      "when": 1798732800000,
+      "tag": "0285_pulumi_state_objects",
+      "breakpoints": true
+    },
+    {
+      "idx": 285,
+      "version": "7",
+      "when": 1798732800001,
+      "tag": "0286_pulumi_state_credentials",
+      "breakpoints": true
     }
   ]
 }

@@ -50,6 +50,7 @@ import {
   SetOptionsBody,
   CreateIncomingWebhookBody,
   UpdateIncomingWebhookBody,
+  CreatePulumiStateCredentialBody,
 } from "@repo/contracts";
 import { bodyLimit } from "hono/body-limit";
 import { secureRouter } from "../../lib/secure-router";
@@ -390,6 +391,38 @@ r.get(
     mcp: { description: "Get a project by id — config, source, routes, status." },
   },
   ctrl.getById,
+);
+
+r.get(
+  "/:id/pulumi-state-credentials",
+  {
+    tag: "project:write",
+    mcpExcluded: "Pulumi state credentials: machine-facing S3 SigV4 keys for one project.",
+  },
+  ctrl.listPulumiStateCredentials,
+);
+
+r.post(
+  "/:id/pulumi-state-credentials",
+  {
+    tag: "project:write",
+    auditHandledByOperation: true,
+    // Schema-validated: an invalid expiry ({"expiresInDays":"7"}) is a 400,
+    // never a silently non-expiring credential.
+    body: CreatePulumiStateCredentialBody,
+    mcpExcluded: "Pulumi state credentials: machine-facing S3 SigV4 keys for one project.",
+  },
+  ctrl.createPulumiStateCredential,
+);
+
+r.delete(
+  "/:id/pulumi-state-credentials/:credentialId",
+  {
+    tag: "project:write",
+    auditHandledByOperation: true,
+    mcpExcluded: "Pulumi state credentials: machine-facing S3 SigV4 keys for one project.",
+  },
+  ctrl.revokePulumiStateCredential,
 );
 r.patch(
   "/:id",
