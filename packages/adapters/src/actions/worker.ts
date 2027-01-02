@@ -78,6 +78,17 @@ if command -v sw_vers >/dev/null 2>&1; then printf 'version='; sw_vers -productV
   };
 }
 
+/**
+ * Heartbeat reachability for the controller's runner sweep: one trivial exec
+ * over the same transport every worker operation uses — no daemon inspection
+ * and no container. `probeActionCapabilities` stays the setup and
+ * explicit-refresh probe; it starts a temporary CPU-emulation test container
+ * on any docker destination, which a five-minute heartbeat must not do.
+ */
+export async function probeActionRunnerReachability(executor: CommandExecutor): Promise<void> {
+  await executor.exec("true", { timeout: 15_000 });
+}
+
 type Manifest = {
   protocol: number;
   engine: string;

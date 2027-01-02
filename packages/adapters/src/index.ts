@@ -666,6 +666,7 @@ export { probeLocalGitHubToken } from "./system/local-github";
 export {
   ActionsWorker,
   probeActionCapabilities,
+  probeActionRunnerReachability,
   type ActionWorkerSnapshot,
 } from "./actions/worker";
 
