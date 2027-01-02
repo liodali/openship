@@ -144,6 +144,14 @@ export async function probeActionRunner(ctx: ExecutionContext, id: string) {
  * error and nulls them, which benches the runner in `actionRunnerMismatch`
  * until it answers again.
  *
+ * A failed pass benches the runner (capabilities nulled, so
+ * `actionRunnerMismatch` rejects every job until restored). Recovery is part
+ * of the sweep: the first pass after the destination answers again re-runs the
+ * FULL probe to restore capabilities — a lightweight pass would only clear the
+ * error and leave the runner unschedulable until a manual refresh nobody
+ * schedules. With capabilities present, passes stay lightweight (reachability
+ * only).
+ *
  * Serial on purpose — one connect per destination per pass, the same shape
  * and reasoning as the analytics scrape sweep. A per-runner failure is recorded
  * on its row and never fails the pass.
@@ -153,16 +161,30 @@ export async function probeActionRunnerSweep(): Promise<{ probed: number; failed
   let failed = 0;
   for (const target of targets) {
     try {
-      await withServerExecution(target.organizationId, target.serverId!, (executor) =>
-        probeActionRunnerReachability(executor),
-      );
-      // Healthy pass: stamp liveness and clear any stale error. Omitting
-      // capabilities leaves the stored ones untouched (drizzle drops the
-      // undefined key — they are not re-derived here).
-      await repos.actions.recordRunnerProbe(target.organizationId, target.id, {
-        error: null,
-        checkedAt: new Date(),
-      });
+      if (!target.capabilities) {
+        // Recovery: restore admission with one full probe — then lightweight.
+        const capabilities = await withServerExecution(
+          target.organizationId,
+          target.serverId!,
+          probeActionCapabilities,
+        );
+        await repos.actions.recordRunnerProbe(target.organizationId, target.id, {
+          capabilities,
+          error: null,
+          checkedAt: new Date(),
+        });
+      } else {
+        await withServerExecution(target.organizationId, target.serverId!, (executor) =>
+          probeActionRunnerReachability(executor),
+        );
+        // Healthy pass: stamp liveness and clear any stale error. Omitting
+        // capabilities leaves the stored ones untouched (drizzle drops the
+        // undefined key — they are not re-derived here).
+        await repos.actions.recordRunnerProbe(target.organizationId, target.id, {
+          error: null,
+          checkedAt: new Date(),
+        });
+      }
     } catch (error) {
       failed += 1;
       await repos.actions

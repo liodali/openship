@@ -467,6 +467,10 @@ export function createActionsRepo(db: Database) {
           organizationId: actionRunner.organizationId,
           serverId: actionRunner.serverId,
           name: actionRunner.name,
+          // The heartbeat's recovery pass needs to know whether a failed pass
+          // left this runner benched (capabilities nulled) — only then does it
+          // pay the full capability probe to restore admission.
+          capabilities: actionRunner.capabilities,
         })
         .from(actionRunner)
         .where(and(eq(actionRunner.enabled, true), isNotNull(actionRunner.serverId)))

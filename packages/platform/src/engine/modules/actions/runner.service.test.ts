@@ -36,6 +36,16 @@ function execThroughStub() {
   );
 }
 
+const capabilities = {
+  os: "linux",
+  architecture: "x64",
+  docker: true,
+  git: true,
+  node: true,
+  distribution: "ubuntu",
+  version: "22.04",
+} as const;
+
 describe("runner heartbeat sweep", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -44,8 +54,8 @@ describe("runner heartbeat sweep", () => {
 
   it("heartbeats reachability only — never the capability probe or a container", async () => {
     mock.list.mockResolvedValue([
-      { id: "r1", organizationId: "org", serverId: "s1", name: "One" },
-      { id: "r2", organizationId: "org", serverId: "s2", name: "Two" },
+      { id: "r1", organizationId: "org", serverId: "s1", name: "One", capabilities },
+      { id: "r2", organizationId: "org", serverId: "s2", name: "Two", capabilities },
     ]);
     mock.exec.mockResolvedValue("");
     execThroughStub();
@@ -73,8 +83,8 @@ describe("runner heartbeat sweep", () => {
 
   it("records the failure on the runner row and keeps sweeping", async () => {
     mock.list.mockResolvedValue([
-      { id: "r1", organizationId: "org", serverId: "s1", name: "One" },
-      { id: "r2", organizationId: "org", serverId: "s2", name: "Two" },
+      { id: "r1", organizationId: "org", serverId: "s1", name: "One", capabilities },
+      { id: "r2", organizationId: "org", serverId: "s2", name: "Two", capabilities },
     ]);
     mock.exec.mockRejectedValueOnce(new Error("SSH unreachable")).mockResolvedValue("");
     execThroughStub();
@@ -94,5 +104,59 @@ describe("runner heartbeat sweep", () => {
     const healthy = mock.record.mock.calls.find(([, id]) => id === "r2")![2];
     expect(healthy).not.toHaveProperty("capabilities");
     expect(mock.probe).not.toHaveBeenCalled();
+  });
+
+  it("restores benched capabilities on recovery — a benched runner is schedulable again", async () => {
+    const benched = {
+      id: "r1",
+      organizationId: "org",
+      serverId: "s1",
+      name: "One",
+      capabilities: null,
+    };
+    mock.list.mockResolvedValue([benched]);
+    // Pass 1: benched destination, full probe fails — stays benched. (A benched
+    // row takes the recovery branch, so the FULL probe is the failing seam.)
+    mock.probe.mockRejectedValueOnce(new Error("SSH unreachable"));
+    execThroughStub();
+    await probeActionRunnerSweep();
+    expect(mock.probe).toHaveBeenCalledTimes(1);
+    expect(mock.record.mock.calls[0]![2].capabilities).toBeNull();
+    expect(mock.record.mock.calls[0]![2].error).toContain("SSH unreachable");
+
+    // Pass 2: the destination answers again, but capabilities are still gone.
+    // A lightweight pass would clear the error yet leave the runner rejected
+    // forever (actionRunnerMismatch(null) benches it) — the heartbeat must
+    // re-run the FULL probe to restore admission.
+    mock.probe.mockResolvedValue(capabilities);
+    await probeActionRunnerSweep();
+    expect(mock.probe).toHaveBeenCalledTimes(2); // recovery ran the full probe
+    const recovered = mock.record.mock.calls[1]![2];
+    expect(recovered.capabilities).toEqual(capabilities);
+    expect(recovered.error).toBeNull();
+    expect(recovered.checkedAt).toBeInstanceOf(Date);
+
+    // Pass 3: capabilities exist — the heartbeat is lightweight again.
+    mock.list.mockResolvedValue([{ ...benched, capabilities }]);
+    await probeActionRunnerSweep();
+    expect(mock.probe).toHaveBeenCalledTimes(2); // no further full probes
+    expect(mock.record.mock.calls[2]![2]).not.toHaveProperty("capabilities");
+    expect(mock.record.mock.calls[2]![2]).toEqual(expect.objectContaining({ error: null }));
+  });
+
+  it("a failed recovery stays failed — the full probe error is recorded like any other", async () => {
+    mock.list.mockResolvedValue([
+      { id: "r1", organizationId: "org", serverId: "s1", name: "One", capabilities: null },
+    ]);
+    mock.probe.mockRejectedValue(new Error("uname: not found"));
+    execThroughStub();
+
+    const result = await probeActionRunnerSweep();
+
+    expect(result).toEqual({ probed: 1, failed: 1 });
+    const data = mock.record.mock.calls[0]![2];
+    expect(data.error).toContain("uname: not found");
+    expect(data.capabilities).toBeNull();
+    expect(data.checkedAt).toBeInstanceOf(Date);
   });
 });
