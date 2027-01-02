@@ -131,14 +131,18 @@ export function putPart(
   partNumber: number,
   data: Uint8Array,
 ): PutPartResult {
+  // Sweep FIRST: an upload idle past the TTL must be gone (and its bytes
+  // released) before a late part is accepted — accepting into a detached
+  // upload would leak the byte accounting forever (abort and the sweeper
+  // could no longer reach it).
+  sweepExpired();
   const upload = uploads.get(uploadId);
   if (!upload || upload.projectId !== projectId) return { ok: false, reason: "unknown" };
   const replaced = upload.parts.get(partNumber);
   const delta = data.byteLength - (replaced?.data.byteLength ?? 0);
-  if (delta > 0) {
+  if (delta > 0 && totalBytes + delta > config.maxTotalBytes) {
     // Never evict a live upload to fit a new part: over budget is a SlowDown.
-    sweepExpired();
-    if (totalBytes + delta > config.maxTotalBytes) return { ok: false, reason: "budget" };
+    return { ok: false, reason: "budget" };
   }
   const etag = createHash("sha256").update(data).digest("hex");
   upload.parts.set(partNumber, { data, etag });

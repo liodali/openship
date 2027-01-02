@@ -62,6 +62,35 @@ describe("multipart store accounting", () => {
     expect(multipartStoreStats().totalBytes).toBe(7 * MiB);
   });
 
+  it("a part arriving after expiry is rejected without leaking byte accounting", async () => {
+    // ttl 0 makes every measurable idle age expire — deterministic repro of
+    // the reviewer's finding: pre-fix, putPart expired the upload mid-call
+    // but still accepted the part into the detached upload, leaving
+    // "zero uploads, bytes still counted" (a permanent budget leak).
+    configureMultipartStore({ maxTotalBytes: 512 * MiB, ttlMs: 0 });
+    const { uploadId } = initiateUpload("proj", "k");
+    await new Promise((resolve) => setTimeout(resolve, 5)); // measurable idle age
+
+    const late = putPart("proj", uploadId, 1, bytes(20));
+    expect(late).toEqual({ ok: false, reason: "unknown" });
+    expect(multipartStoreStats()).toEqual({ uploads: 0, totalBytes: 0 });
+
+    // The stale client keeps retrying — still unknown, still no accounting.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(putPart("proj", uploadId, 2, bytes(20)).ok).toBe(false);
+    expect(multipartStoreStats()).toEqual({ uploads: 0, totalBytes: 0 });
+  });
+
+  it("a fresh upload is unaffected by the expiry sweep — parts accepted normally", async () => {
+    configureMultipartStore({ maxTotalBytes: 512 * MiB, ttlMs: 0 });
+    const { uploadId } = initiateUpload("proj", "k");
+    // Immediate parts (no measurable idle age) are accepted as before.
+    const first = putPart("proj", uploadId, 1, bytes(64));
+    const second = putPart("proj", uploadId, 2, bytes(64));
+    expect(first.ok && second.ok).toBe(true);
+    expect(multipartStoreStats().totalBytes).toBe(128);
+  });
+
   it("rejects new parts over the byte budget with the budget reason", () => {
     configureMultipartStore({ maxTotalBytes: 16 * MiB });
     const { uploadId } = initiateUpload("proj", "k");
