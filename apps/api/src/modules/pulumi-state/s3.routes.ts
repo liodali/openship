@@ -151,7 +151,8 @@ pulumiS3Routes.all("*", async (c) => {
         );
       }
       if (url.searchParams.has("uploads")) {
-        return initiateMultipart(c, projectId, bucket, key);
+        const initiated = initiateMultipart(c, projectId, bucket, key);
+        return initiated ?? xmlError(c, "SlowDown", "The state backend's multipart capacity is exhausted; retry shortly", 503);
       }
       return xmlError(c, "MethodNotAllowed", "POST requires ?uploads or ?uploadId", 405);
     case "PUT":
@@ -265,8 +266,11 @@ function parsePartNumbers(completeBody: string): number[] {
   );
 }
 
-async function initiateMultipart(c: Context, projectId: string, bucket: string, key: string) {
-  const { uploadId } = initiateUpload(projectId, key);
+/** Open an upload for one project's object key. null when upload capacity is exhausted (S3 SlowDown). */
+function initiateMultipart(c: Context, projectId: string, bucket: string, key: string): Response | null {
+  const result = initiateUpload(projectId, key);
+  if ("exhausted" in result) return null;
+  const { uploadId } = result;
   return new Response(
     `<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${escapeXml(bucket)}</Bucket><Key>${escapeXml(key)}</Key><UploadId>${escapeXml(uploadId)}</UploadId></InitiateMultipartUploadResult>`,
     { status: 200, headers: { "Content-Type": "application/xml" } },
@@ -286,7 +290,13 @@ async function uploadPart(
     return xmlError(c, "InvalidArgument", "partNumber must be an integer between 1 and 10000", 400);
   }
   const part = putPart(projectId, uploadId, partNumber, data);
-  if (!part) return xmlError(c, "NoSuchUpload", "The upload does not exist for this project", 404);
+  if (!part.ok) {
+    // "budget": the backend's multipart memory ceiling — an S3 SlowDown, the
+    // client is expected to retry or abort, never to lose another upload.
+    return part.reason === "budget"
+      ? xmlError(c, "SlowDown", "The state backend's multipart memory budget is exhausted; retry shortly or abort the upload", 503)
+      : xmlError(c, "NoSuchUpload", "The upload does not exist for this project", 404);
+  }
   return c.body(null, 200, { ETag: `"${part.etag}"` });
 }
 

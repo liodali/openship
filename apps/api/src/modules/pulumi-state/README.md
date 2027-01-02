@@ -30,6 +30,14 @@ Notes:
   Pulumi's ~8 MiB single-put threshold. Parts are invisible until Complete,
   exactly like S3; `aws-chunked` streaming payloads are rejected — set
   `request_checksum_calculation=when_required` if a client attempts them.
+- **Multipart memory hygiene**: in-flight parts live in API process memory,
+  bounded by `PULUMI_STATE_MULTIPART_MAX_BYTES` (default 256 MiB — over the
+  budget a new part is rejected with an S3 `SlowDown` and nothing already
+  stored is evicted) and 512 simultaneous uploads. Idle uploads expire after
+  24 h without a new part and a periodic sweeper (every 10 minutes) releases
+  their memory even when no new upload ever starts — interrupted uploads
+  cannot pin memory indefinitely. All accounting is released on Complete
+  (after the write commits), Abort, and expiry.
 
 ## Issued credentials
 
