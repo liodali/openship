@@ -467,6 +467,10 @@ export function createActionsRepo(db: Database) {
           organizationId: actionRunner.organizationId,
           serverId: actionRunner.serverId,
           name: actionRunner.name,
+          // The heartbeat's recovery pass needs to know whether a failed pass
+          // left this runner benched (capabilities nulled) — only then does it
+          // pay the full capability probe to restore admission.
+          capabilities: actionRunner.capabilities,
         })
         .from(actionRunner)
         .where(and(eq(actionRunner.enabled, true), isNotNull(actionRunner.serverId)))
@@ -525,9 +529,11 @@ export function createActionsRepo(db: Database) {
     async recordRunnerProbe(
       org: string,
       id: string,
-      data: Pick<ActionRunner, "capabilities" | "error" | "checkedAt">,
+      data: Pick<ActionRunner, "error" | "checkedAt"> & Partial<Pick<ActionRunner, "capabilities">>,
     ) {
       // A probe cannot replay a stale copy of configuration over a newer edit.
+      // Omitting capabilities (the heartbeat's healthy pass) skips the column:
+      // drizzle drops undefined keys, so stored capabilities survive untouched.
       return (
         await db
           .update(actionRunner)

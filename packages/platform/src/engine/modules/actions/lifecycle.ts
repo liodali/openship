@@ -114,6 +114,20 @@ export function startActionController(): void {
   loop("GitHub refresh", async () => {
     await (await import("./github-sync")).reconcileGitHubWorkflows(abort.signal, true);
   });
+  // Runner heartbeats get their own loop on purpose: a pass is one SSH connect
+  // per destination, so folding it into the shared "Actions" loop would stall
+  // admission, webhooks and deployment gates for the length of the slowest
+  // destination — the exact blocking this split exists to avoid. The loop
+  // machinery provides the rest of the contract: passes never overlap (each is
+  // scheduled by its predecessor's finally), stopActionController drains an
+  // in-flight pass, and a pass failure is logged without killing the chain.
+  loop("Runner heartbeat", async () => {
+    if (Date.now() - runnerProbeAt <= RUNNER_PROBE_MS) return;
+    // Gate timestamp before the sweep: the cadence is between pass STARTS, so
+    // a slow estate stretches no interval and none is skipped.
+    runnerProbeAt = Date.now();
+    await (await import("./runner.service")).probeActionRunnerSweep();
+  });
 }
 export async function stopActionController(timeoutMs?: number): Promise<void> {
   stopped = true;

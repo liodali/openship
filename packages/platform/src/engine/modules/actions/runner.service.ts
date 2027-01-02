@@ -7,7 +7,7 @@ import {
   safeErrorMessage,
 } from "@repo/core";
 import { diagnostics } from "@repo/core/diagnostics";
-import { ensureDockerEmulation, probeActionCapabilities } from "@repo/adapters";
+import { ensureDockerEmulation, probeActionCapabilities, probeActionRunnerReachability } from "@repo/adapters";
 import { repos } from "@repo/db";
 import type { Static } from "@sinclair/typebox";
 import type { ActionCollectionSchemas } from "@repo/contracts";
@@ -128,30 +128,63 @@ export async function probeActionRunner(ctx: ExecutionContext, id: string) {
 }
 
 /**
- * `checkedAt` is a heartbeat, not a save-time stamp: this sweep re-probes every
- * enabled server runner so a stale value means the destination stopped
- * answering, not merely that nobody edited it. (A frozen value once read as an
- * outage precisely because nothing refreshed it between config saves.)
+ * `checkedAt` is a heartbeat, not a save-time stamp: this sweep proves every
+ * enabled server runner still answers, so a stale value means the destination
+ * stopped responding, not merely that nobody edited it. (A frozen value once
+ * read as an outage precisely because nothing refreshed it between config
+ * saves.)
  *
- * Serial on purpose — one SSH connect per destination per pass, the same shape
+ * The heartbeat is REACHABILITY ONLY — one trivial exec per destination over
+ * the transport every worker operation uses. It deliberately does not run
+ * `probeActionCapabilities`: the full probe starts a temporary CPU-emulation
+ * test container on any docker destination, and a five-minute cadence must not
+ * pay a container start per runner per pass. Stored capabilities belong to
+ * runner setup and explicit refresh (`probeActionRunner`, the runner's probe
+ * endpoint) and survive a healthy pass untouched; a failed pass records the
+ * error and nulls them, which benches the runner in `actionRunnerMismatch`
+ * until it answers again.
+ *
+ * A failed pass benches the runner (capabilities nulled, so
+ * `actionRunnerMismatch` rejects every job until restored). Recovery is part
+ * of the sweep: the first pass after the destination answers again re-runs the
+ * FULL probe to restore capabilities — a lightweight pass would only clear the
+ * error and leave the runner unschedulable until a manual refresh nobody
+ * schedules. With capabilities present, passes stay lightweight (reachability
+ * only).
+ *
+ * Serial on purpose — one connect per destination per pass, the same shape
  * and reasoning as the analytics scrape sweep. A per-runner failure is recorded
- * on its row (the same contract as an explicit probe) and never fails the pass.
+ * on its row and never fails the pass.
  */
 export async function probeActionRunnerSweep(): Promise<{ probed: number; failed: number }> {
   const targets = await repos.actions.listServerRunnerDestinations();
   let failed = 0;
   for (const target of targets) {
     try {
-      const capabilities = await withServerExecution(
-        target.organizationId,
-        target.serverId!,
-        probeActionCapabilities,
-      );
-      await repos.actions.recordRunnerProbe(target.organizationId, target.id, {
-        capabilities,
-        error: null,
-        checkedAt: new Date(),
-      });
+      if (!target.capabilities) {
+        // Recovery: restore admission with one full probe — then lightweight.
+        const capabilities = await withServerExecution(
+          target.organizationId,
+          target.serverId!,
+          probeActionCapabilities,
+        );
+        await repos.actions.recordRunnerProbe(target.organizationId, target.id, {
+          capabilities,
+          error: null,
+          checkedAt: new Date(),
+        });
+      } else {
+        await withServerExecution(target.organizationId, target.serverId!, (executor) =>
+          probeActionRunnerReachability(executor),
+        );
+        // Healthy pass: stamp liveness and clear any stale error. Omitting
+        // capabilities leaves the stored ones untouched (drizzle drops the
+        // undefined key — they are not re-derived here).
+        await repos.actions.recordRunnerProbe(target.organizationId, target.id, {
+          error: null,
+          checkedAt: new Date(),
+        });
+      }
     } catch (error) {
       failed += 1;
       await repos.actions
